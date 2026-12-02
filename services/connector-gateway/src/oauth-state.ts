@@ -23,18 +23,29 @@ export class OAuthStateStore {
   constructor(
     private readonly ttlMs = 5 * 60_000,
     private readonly now: () => number = Date.now,
-  ) {}
+    private readonly maxPending = 10_000,
+  ) {
+    if (!Number.isInteger(maxPending) || maxPending < 1) {
+      throw new RangeError("maxPending must be a positive integer");
+    }
+  }
 
   create(connectorId: SandboxConnectorId, redirectUri: string): OAuthFlowStart {
     this.removeExpired();
+    while (this.pending.size >= this.maxPending) {
+      const oldestKey = this.pending.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.pending.delete(oldestKey);
+    }
     const flowId = randomBytes(16).toString("base64url");
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(64).toString("base64url");
+    const stateHash = digest(state);
     const expiresAtEpochMs = this.now() + this.ttlMs;
-    this.pending.set(flowId, {
+    this.pending.set(stateHash.toString("hex"), {
       flowId,
       connectorId,
-      stateHash: digest(state),
+      stateHash,
       verifier,
       redirectUri,
       expiresAtEpochMs,
@@ -50,13 +61,17 @@ export class OAuthStateStore {
   consume(connectorId: SandboxConnectorId, state: string, redirectUri: string): PendingOAuthFlow | undefined {
     this.removeExpired();
     const incomingStateHash = digest(state);
-    const entry = [...this.pending.values()].find(
-      (candidate) => candidate.connectorId === connectorId
-        && candidate.redirectUri === redirectUri
-        && safeEqual(candidate.stateHash, incomingStateHash),
-    );
-    if (entry === undefined) return undefined;
-    this.pending.delete(entry.flowId);
+    const stateKey = incomingStateHash.toString("hex");
+    const entry = this.pending.get(stateKey);
+    if (
+      entry === undefined
+      || entry.connectorId !== connectorId
+      || entry.redirectUri !== redirectUri
+      || !safeEqual(entry.stateHash, incomingStateHash)
+    ) {
+      return undefined;
+    }
+    this.pending.delete(stateKey);
     return entry;
   }
 

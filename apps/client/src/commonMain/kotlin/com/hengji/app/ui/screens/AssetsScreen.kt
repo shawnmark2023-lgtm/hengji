@@ -64,7 +64,10 @@ fun AssetsScreen(
     onSaleTargetChange: (assetId: String, targetPriceMinor: Long?) -> Unit,
     onAddAsset: () -> Unit = {},
 ) {
-    var selectedAsset by remember { mutableStateOf<DemoAsset?>(null) }
+    var selectedAssetId by remember { mutableStateOf<String?>(null) }
+    val selectedAsset = remember(assets, selectedAssetId) {
+        selectedAssetId?.let { id -> assets.firstOrNull { it.id == id } }
+    }
     var editingSaleTargetAsset by remember { mutableStateOf<DemoAsset?>(null) }
     val totalCost = assets.sumOf { it.totalCostMinor }
     val currentValue = assets.sumOf { it.currentValueMinor }
@@ -143,7 +146,7 @@ fun AssetsScreen(
                 }
             }
             items(assets, key = { it.id }) { asset ->
-                AssetCard(asset = asset, onClick = { selectedAsset = asset })
+                AssetCard(asset = asset, onClick = { selectedAssetId = asset.id })
             }
         }
     }
@@ -153,14 +156,14 @@ fun AssetsScreen(
             asset = asset,
             onRecordUsage = { onRecordUsage(asset.id) },
             onAddManualQuote = {
-                selectedAsset = null
+                selectedAssetId = null
                 onAddManualQuote(asset.id)
             },
             onEditSaleTarget = {
-                selectedAsset = null
+                selectedAssetId = null
                 editingSaleTargetAsset = asset
             },
-            onDismiss = { selectedAsset = null },
+            onDismiss = { selectedAssetId = null },
         )
     }
     editingSaleTargetAsset?.let { asset ->

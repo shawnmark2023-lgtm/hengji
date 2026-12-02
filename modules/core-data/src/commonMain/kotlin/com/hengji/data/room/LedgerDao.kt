@@ -52,6 +52,19 @@ interface LedgerDao {
     @Query("SELECT * FROM transactions WHERE importFingerprint IN (:fingerprints)")
     suspend fun transactionsByFingerprints(fingerprints: List<String>): List<TransactionEntity>
 
+    suspend fun transactionsByFingerprintsChunked(
+        fingerprints: List<String>,
+        chunkSize: Int = 500,
+    ): List<TransactionEntity> {
+        if (fingerprints.isEmpty()) return emptyList()
+        require(chunkSize in 1..900) { "Chunk size must stay safely below SQLite's 999 bind parameter limit" }
+        return if (fingerprints.size <= chunkSize) {
+            transactionsByFingerprints(fingerprints)
+        } else {
+            fingerprints.chunked(chunkSize).flatMap { chunk -> transactionsByFingerprints(chunk) }
+        }
+    }
+
     @Upsert
     suspend fun upsertTransaction(entity: TransactionEntity)
 
@@ -84,8 +97,34 @@ interface LedgerDao {
     )
     suspend fun activeRefundsForOriginals(originalIds: List<String>): List<TransactionEntity>
 
+    suspend fun activeRefundsForOriginalsChunked(
+        originalIds: List<String>,
+        chunkSize: Int = 500,
+    ): List<TransactionEntity> {
+        if (originalIds.isEmpty()) return emptyList()
+        require(chunkSize in 1..900) { "Chunk size must stay safely below SQLite's 999 bind parameter limit" }
+        return if (originalIds.size <= chunkSize) {
+            activeRefundsForOriginals(originalIds)
+        } else {
+            originalIds.chunked(chunkSize).flatMap { chunk -> activeRefundsForOriginals(chunk) }
+        }
+    }
+
     @Query("DELETE FROM transactions WHERE id IN (:ids)")
     suspend fun deleteTransactions(ids: List<String>): Int
+
+    suspend fun deleteTransactionsChunked(
+        ids: List<String>,
+        chunkSize: Int = 500,
+    ): Int {
+        if (ids.isEmpty()) return 0
+        require(chunkSize in 1..900) { "Chunk size must stay safely below SQLite's 999 bind parameter limit" }
+        return if (ids.size <= chunkSize) {
+            deleteTransactions(ids)
+        } else {
+            ids.chunked(chunkSize).sumOf { chunk -> deleteTransactions(chunk) }
+        }
+    }
 
     @Query("DELETE FROM transactions")
     suspend fun deleteAllTransactions()
@@ -270,6 +309,27 @@ interface LedgerDao {
     }
 
     @Transaction
+    suspend fun atomicUpsertAssetWithOptionalTransaction(
+        asset: AssetEntity,
+        purchaseTransaction: TransactionEntity?,
+    ): Long {
+        ensureInitialized()
+        require(marketQuotesForAsset(asset.id).all { it.currency == asset.currency }) {
+            "Existing quotes must use the asset purchase currency"
+        }
+        upsertAsset(asset)
+        if (purchaseTransaction != null) {
+            val duplicate = purchaseTransaction.importFingerprint?.let {
+                transactionsByFingerprints(listOf(it)).firstOrNull()
+            }
+            if (duplicate == null || duplicate.id == purchaseTransaction.id) {
+                upsertTransaction(purchaseTransaction)
+            }
+        }
+        return bumpRevision()
+    }
+
+    @Transaction
     suspend fun atomicUpsertMaintenanceCost(entity: MaintenanceCostEntity): Long {
         requireNotNull(asset(entity.assetId)) { "Cannot add maintenance cost for an unknown asset" }
         upsertMaintenanceCost(entity)
@@ -320,7 +380,8 @@ interface LedgerDao {
             )
         }
         val requestedFingerprints = requestedTransactions.map { requireNotNull(it.importFingerprint) }
-        val existingFingerprints = transactionsByFingerprints(requestedFingerprints).mapNotNullTo(mutableSetOf()) { it.importFingerprint }
+        val existingFingerprints = transactionsByFingerprintsChunked(requestedFingerprints)
+            .mapNotNullTo(mutableSetOf()) { it.importFingerprint }
         val inserted = requestedTransactions.filter { it.importFingerprint !in existingFingerprints }
         insertImportBatch(batch)
         if (inserted.isNotEmpty()) {
@@ -350,10 +411,10 @@ interface LedgerDao {
         val transactionIdSet = transactionIds.toSet()
         if (transactionIds.isNotEmpty()) {
             require(
-                activeRefundsForOriginals(transactionIds).none { it.id !in transactionIdSet },
+                activeRefundsForOriginalsChunked(transactionIds).none { it.id !in transactionIdSet },
             ) { "Import rollback would orphan an active refund" }
         }
-        if (transactionIds.isNotEmpty()) deleteTransactions(transactionIds)
+        if (transactionIds.isNotEmpty()) deleteTransactionsChunked(transactionIds)
         check(markImportBatchRolledBack(batchId, rolledBackAt) == 1)
         return RoomRollbackImportResult(false, transactionIds, bumpRevision())
     }

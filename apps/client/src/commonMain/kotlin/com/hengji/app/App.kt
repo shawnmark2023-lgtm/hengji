@@ -581,7 +581,7 @@ fun HengjiApp(
                             mutate {
                                 gateway.addUsageEvent(
                                     UsageEvent(
-                                        id = UsageEventId("local-usage-${currentSnapshot.revision + 1}"),
+                                        id = UsageEventId(generateLocalId("local-usage", currentSnapshot.revision)),
                                         assetId = AssetId(assetId),
                                         occurredOn = currentLocalDate(),
                                     ),
@@ -806,7 +806,7 @@ fun HengjiApp(
                             },
                             bookedOn = bookedOn,
                         ) ?: Transaction(
-                            id = TransactionId("local-${currentSnapshot.revision + 1}"),
+                            id = TransactionId(generateLocalId("local", currentSnapshot.revision)),
                             kind = kind,
                             amount = Money(amountMinor, CurrencyCode.CNY),
                             bookedOn = bookedOn,
@@ -884,8 +884,7 @@ fun HengjiApp(
                 onDismiss = { showAddAsset = false },
                 onAdd = { name, category, purchaseMinor, estimatedMinor, recordExpense ->
                     mutate {
-                        val nextRevision = currentSnapshot.revision + 1
-                        val assetId = AssetId("local-asset-$nextRevision")
+                        val assetId = AssetId(generateLocalId("local-asset", currentSnapshot.revision))
                         val purchasedOn = currentLocalDate()
                         val asset = Asset(
                             id = assetId,
@@ -897,7 +896,7 @@ fun HengjiApp(
                         )
                         val transaction = if (recordExpense) {
                             Transaction(
-                                id = TransactionId("local-purchase-$nextRevision"),
+                                id = TransactionId(generateLocalId("local-purchase", currentSnapshot.revision)),
                                 kind = TransactionKind.EXPENSE,
                                 amount = Money(purchaseMinor, CurrencyCode.CNY),
                                 bookedOn = purchasedOn,
@@ -909,12 +908,7 @@ fun HengjiApp(
                         } else {
                             null
                         }
-                        gateway.replaceWith(
-                            currentSnapshot.copy(
-                                assets = currentSnapshot.assets + asset,
-                                transactions = currentSnapshot.transactions + listOfNotNull(transaction),
-                            ),
-                        )
+                        gateway.upsertAssetWithOptionalTransaction(asset, transaction)
                         showAddAsset = false
                         destination = AppDestination.Assets
                     }
@@ -931,10 +925,9 @@ fun HengjiApp(
                     onDismiss = { manualQuoteAssetId = null },
                     onAdd = { specification, condition, priceMinor, shippingMinor ->
                         mutate {
-                            val nextRevision = currentSnapshot.revision + 1
                             gateway.addMarketQuote(
                                 ManualMarketQuoteFactory.create(
-                                    id = "manual-quote-$nextRevision",
+                                    id = generateLocalId("manual-quote", currentSnapshot.revision),
                                     assetId = AssetId(assetIdValue),
                                     specification = specification,
                                     condition = condition,
@@ -1569,6 +1562,9 @@ private fun categoryLabelForId(id: String): String = when (id) {
     "digital" -> "数码"
     else -> "其他"
 }
+
+private fun generateLocalId(prefix: String, revision: Long): String =
+    "$prefix-${Clock.System.now().toEpochMilliseconds()}-${revision + 1}"
 
 private fun minorUnitsToInput(minorUnits: Long): String =
     "${minorUnits / 100}.${(minorUnits % 100).toString().padStart(2, '0')}"

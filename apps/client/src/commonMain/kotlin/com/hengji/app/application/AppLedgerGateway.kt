@@ -26,6 +26,7 @@ interface AppLedgerGateway {
     suspend fun softDeleteTransaction(id: TransactionId, deletedAtEpochMillis: Long): Boolean
     suspend fun restoreTransaction(id: TransactionId, expectedDeletedAtEpochMillis: Long): Boolean
     suspend fun upsertAsset(asset: Asset)
+    suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction? = null)
     suspend fun addUsageEvent(event: UsageEvent)
     suspend fun addMarketQuote(quote: MarketQuote)
     suspend fun saveInsightPreferences(preferences: InsightPreferenceRecord)
@@ -50,6 +51,8 @@ class PreviewLedgerGateway(
         repository.restoreTransaction(id, expectedDeletedAtEpochMillis)
 
     override suspend fun upsertAsset(asset: Asset) = repository.upsertAsset(asset)
+    override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) =
+        repository.upsertAssetWithOptionalTransaction(asset, purchaseTransaction)
     override suspend fun addUsageEvent(event: UsageEvent) = repository.addUsageEvent(event)
     override suspend fun addMarketQuote(quote: MarketQuote) = repository.addMarketQuote(quote)
     override suspend fun saveInsightPreferences(preferences: InsightPreferenceRecord) =
@@ -142,6 +145,8 @@ class PersistentAppLedgerGateway(
     override suspend fun restoreTransaction(id: TransactionId, expectedDeletedAtEpochMillis: Long): Boolean =
         repository.restoreTransaction(id, expectedDeletedAtEpochMillis)
     override suspend fun upsertAsset(asset: Asset) = repository.upsertAsset(asset)
+    override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) =
+        repository.upsertAssetWithOptionalTransaction(asset, purchaseTransaction)
     override suspend fun addUsageEvent(event: UsageEvent) = repository.addUsageEvent(event)
     override suspend fun addMarketQuote(quote: MarketQuote) = repository.addMarketQuote(quote)
     override suspend fun saveInsightPreferences(preferences: InsightPreferenceRecord) =

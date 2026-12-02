@@ -237,14 +237,8 @@ class LocalImportFlowPort(
     ): ImportPreview {
         val content = requireNotNull(rawDocuments[document.documentId]) { "导入内容已过期，请重新选择来源" }
         val sourceId = sourceConnectorId(document)
-        val initial = when (document.format) {
-            ImportDocumentFormat.Csv -> importer.previewCsv(content, mapping, sourceId)
-            ImportDocumentFormat.Json -> importer.previewJson(content, mapping, sourceId)
-        }
-        val candidateFingerprints = initial.candidates.mapNotNullTo(mutableSetOf()) { it.transaction?.fingerprint }
         val existing = ledger.snapshot(includeDeleted = true).transactions
             .mapNotNullTo(mutableSetOf()) { it.importFingerprint }
-            .intersect(candidateFingerprints)
         return when (document.format) {
             ImportDocumentFormat.Csv -> importer.previewCsv(content, mapping, sourceId, existing)
             ImportDocumentFormat.Json -> importer.previewJson(content, mapping, sourceId, existing)

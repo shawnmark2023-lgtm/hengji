@@ -21,3 +21,15 @@ test("OAuth state expires", () => {
   assert.equal(store.consume("alipay-sandbox", started.state, "hengji://oauth/callback"), undefined);
   assert.equal(store.size, 0);
 });
+
+test("OAuth state enforces maxPending bound by evicting oldest flow", () => {
+  const store = new OAuthStateStore(60_000, () => 1000, 2);
+  const first = store.create("alipay-sandbox", "hengji://oauth/callback");
+  const second = store.create("alipay-sandbox", "hengji://oauth/callback");
+  const third = store.create("alipay-sandbox", "hengji://oauth/callback");
+
+  assert.equal(store.size, 2);
+  assert.equal(store.consume("alipay-sandbox", first.state, "hengji://oauth/callback"), undefined);
+  assert.equal(store.consume("alipay-sandbox", second.state, "hengji://oauth/callback")?.flowId, second.flowId);
+  assert.equal(store.consume("alipay-sandbox", third.state, "hengji://oauth/callback")?.flowId, third.flowId);
+});

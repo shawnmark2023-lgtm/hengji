@@ -55,6 +55,13 @@ class RoomLedgerRepository(
         dao.atomicUpsertAsset(asset.toRoomEntity())
     }
 
+    override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) {
+        dao.atomicUpsertAssetWithOptionalTransaction(
+            asset = asset.toRoomEntity(),
+            purchaseTransaction = purchaseTransaction?.toRoomEntity(),
+        )
+    }
+
     override suspend fun findAsset(id: AssetId): Asset? = dao.asset(id.value)?.toDomain()
 
     override suspend fun addMaintenanceCost(cost: MaintenanceCost) {

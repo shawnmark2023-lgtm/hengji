@@ -1,6 +1,6 @@
 package com.hengji.connectors
 
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -175,7 +175,7 @@ internal object CsvDocumentParser {
         if (headers.toSet().size != headers.size) fail(ImportErrorCode.DUPLICATE_HEADER, "CSV headers must be unique")
         val rows = records.drop(1).filterNot { values -> values.all { it.isBlank() } }.map { values ->
             if (values.size != headers.size) fail(ImportErrorCode.MALFORMED_CSV, "CSV row width does not match its header")
-            headers.associateWith { header -> values.getOrElse(headers.indexOf(header)) { "" } }
+            headers.mapIndexed { colIndex, header -> header to values.getOrElse(colIndex) { "" } }.toMap()
         }
         return TabularDocument(rows)
     }

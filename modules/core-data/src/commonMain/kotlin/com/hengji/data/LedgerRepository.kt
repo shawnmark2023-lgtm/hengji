@@ -192,6 +192,8 @@ interface LedgerRepository {
 
     fun upsertAsset(asset: Asset)
 
+    fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction? = null)
+
     fun findAsset(id: AssetId): Asset?
 
     fun addMaintenanceCost(cost: MaintenanceCost)
@@ -217,6 +219,7 @@ interface PersistentLedgerRepository {
     suspend fun softDeleteTransaction(id: TransactionId, deletedAtEpochMillis: Long): Boolean
     suspend fun restoreTransaction(id: TransactionId, expectedDeletedAtEpochMillis: Long): Boolean
     suspend fun upsertAsset(asset: Asset)
+    suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction? = null)
     suspend fun findAsset(id: AssetId): Asset?
     suspend fun addMaintenanceCost(cost: MaintenanceCost)
     suspend fun addUsageEvent(event: UsageEvent)

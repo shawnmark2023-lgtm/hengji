@@ -8,8 +8,11 @@ import com.hengji.data.ImportBatchState
 import com.hengji.data.InsightPreferenceRecord
 import com.hengji.data.PersonalAnalysisRecord
 import com.hengji.data.DemoLedger
+import com.hengji.domain.Asset
+import com.hengji.domain.AssetId
 import com.hengji.domain.CategoryId
 import com.hengji.domain.CurrencyCode
+import com.hengji.domain.Merchant
 import com.hengji.domain.Money
 import com.hengji.domain.QuoteProvenance
 import com.hengji.domain.QuoteProviderId
@@ -585,6 +588,71 @@ class RoomLedgerRepositoryTest {
             assertFailsWith<DatabaseEncryptionUnavailableException> {
                 createDesktopLedgerRepository(path, RoomStoragePolicy.REQUIRE_APPLICATION_ENCRYPTION)
             }
+        }
+    }
+
+    @Test
+    fun importsAndRollsBackMoreThanSqliteVariableLimit() = runTest {
+        withDatabaseFile { path ->
+            val repository = open(path)
+            val totalRows = 1_200
+            val transactions = (1..totalRows).map { index ->
+                importedTransaction("bulk-$index", "hj1_bulk_$index", 100L + index)
+            }
+            val commit = repository.commitImportBatch(
+                CommitImportBatchRequest(
+                    batchId = "batch_bulk_1200",
+                    sourceConnectorId = "csv-local",
+                    sourceDigest = "sha256:bulk",
+                    createdAtEpochMillis = 10,
+                    committedAtEpochMillis = 20,
+                    transactions = transactions,
+                ),
+            )
+            assertEquals(ImportBatchCommitStatus.COMMITTED, commit.status)
+            assertEquals(totalRows, commit.insertedTransactionIds.size)
+            assertEquals(totalRows, repository.snapshot().transactions.size)
+
+            val rollback = repository.rollbackImportBatch("batch_bulk_1200", 30)
+            assertFalse(rollback.alreadyRolledBack)
+            assertEquals(totalRows, rollback.removedTransactionIds.size)
+            assertTrue(repository.snapshot().transactions.isEmpty())
+            repository.close()
+        }
+    }
+
+    @Test
+    fun atomicUpsertAssetWithOptionalTransactionPersistsBoth() = runTest {
+        withDatabaseFile { path ->
+            var repository = open(path)
+            val assetId = AssetId("asset-atomic-1")
+            val asset = Asset(
+                id = assetId,
+                name = "机械键盘",
+                categoryId = CategoryId("digital"),
+                purchasePrice = Money(89_900L, CurrencyCode.CNY),
+                purchasedOn = LocalDate(2026, 7, 15),
+                currentEstimatedValue = Money(65_000L, CurrencyCode.CNY),
+            )
+            val purchaseTx = Transaction(
+                id = TransactionId("tx-atomic-1"),
+                kind = TransactionKind.EXPENSE,
+                amount = Money(89_900L, CurrencyCode.CNY),
+                bookedOn = LocalDate(2026, 7, 15),
+                categoryId = CategoryId("digital"),
+                merchant = Merchant("机械键盘"),
+                source = TransactionSource.MANUAL,
+                assetId = assetId,
+            )
+
+            repository.upsertAssetWithOptionalTransaction(asset, purchaseTx)
+            repository.close()
+
+            repository = open(path)
+            val reopened = repository.snapshot()
+            assertEquals("机械键盘", reopened.assets.single().name)
+            assertEquals("tx-atomic-1", reopened.transactions.single().id.value)
+            repository.close()
         }
     }
 

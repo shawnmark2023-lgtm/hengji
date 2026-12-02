@@ -103,6 +103,24 @@ class InMemoryLedgerRepository(
         bumpRevision()
     }
 
+    override fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) {
+        require(marketQuotes.values.filter { it.assetId == asset.id }.all {
+            it.price.currency == asset.purchasePrice.currency
+        }) { "Existing quotes must use the asset purchase currency" }
+        assets[asset.id] = asset
+        if (purchaseTransaction != null) {
+            val duplicate = purchaseTransaction.importFingerprint?.let { fingerprint ->
+                transactions.values.firstOrNull {
+                    it.id != purchaseTransaction.id && it.importFingerprint == fingerprint
+                }
+            }
+            if (duplicate == null) {
+                transactions[purchaseTransaction.id] = purchaseTransaction
+            }
+        }
+        bumpRevision()
+    }
+
     override fun findAsset(id: AssetId): Asset? = assets[id]
 
     override fun addMaintenanceCost(cost: MaintenanceCost) {

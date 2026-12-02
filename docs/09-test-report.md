@@ -1,5 +1,19 @@
 # 测试与构建报告
 
+## 2026-12-02 工程可靠性与跨平台校验加固增量验收
+
+本轮针对远端 `main`（`407ebc9`）开展全量工程排查与加固：修复 `LedgerDao` 批量导入/回滚在超过 SQLite 999 绑定参数上限时崩溃的问题（500 条分块查询、删除与退货关联校验）；新增原子 `upsertAssetWithOptionalTransaction` 事务与毫秒级防碰撞本地 ID，消除新增资产时的全库 `replaceWith`；移除 `LocalImportFlowPort.preview()` 二次解析；将 `ImportParsing` CSV 构行从 $O(R \times C^2)$ 优化至 $O(R \times C)$ 并替换废弃 `kotlinx.datetime.Instant`；修复 `AssetsScreen` 资产详情弹窗过期快照问题；在 `connector-gateway` 中落地 $O(1)$ `stateHash` 查找与 `maxPending` 容量上限驱逐；在 `price-intelligence` 中补齐 `mad == 0` 聚集报价的 IQR 回退；并补齐 `verification-metadata.xml` 缺失的三项官方 Maven Central SHA-256 与 `.gitattributes` 内置 AI 模型文本文件 `eol=lf` 跨平台一致性校验。
+
+| 门禁 | 结果 | 实测证据 |
+| --- | --- | --- |
+| Desktop 单元测试 | 通过 | Kotlin **223/223**，0 failure/error/skip（client 67、core-data 85、core-insights 34、connectors 20、core-domain 17）；含 Room 1,200 行分块导入/回滚、原子资产写入、共享 UI 12/12 与内置 Qwen2.5-0.5B-Int4 离线推理 |
+| Android 编译 | 通过 | `:apps:client:androidApp:compileDebugKotlin` 编译通过（严格依赖校验）；本轮未重打 APK、未生产签名或实机安装 |
+| 质量与供应链门禁 | 9/9 通过 | formatting 197、architecture 40、release guards 378、apple-readiness 42、reproducibility 18（1,519 locked / 3,648 verified）、supply-chain-inventory 352（280 组件、276 扫描包 0 漏洞/违规）、coverage 6（domain 94.76%/61.90%、insights 93.51%/60.79%、connectors 92.91%/56.18%）、malformed-import 8/8、large-ledger 4/4（100,000 行 127 ms、43.55 MiB 开发基线） |
+| 财务应用校验器 | 通过 | `validate_finance_app.py` 扫描 1,417 文件，0 error、0 warning |
+| 辅助服务 | 通过 | `services/connector-gateway`（`npm test` 5/5，含 `maxPending` 容量驱逐）；`services/price-intelligence`（`pytest -q` 4/4，含 `mad == 0` 聚集报价测试） |
+
+> 边界说明：本轮仅在 Windows 宿主机验证并通过上述门禁，未重新生成签名发布包，iOS/macOS 原生编译与签名、Windows/Android 生产签名及真机无障碍/安装矩阵仍待后续对应环境执行。
+
 ## 2026-08-19 市场需求与 UI 优化增量验收
 
 本轮完成 Windows/Android 高频记账流程收口：删除虚构固定预算，新增可持久化月预算；手动记账支持收入/支出和历史日期；最近记录可作为只预填的快捷项；账单支持动态分类、收支类型、来源搜索和日期分组。首次引导在真实 Windows 成品截图中发现宽度与滚动风险后已修复，并补入小窗 200% 字体回归。产品判断与任务闭环见 `docs/19-market-demand-ui-optimization.md`。

@@ -60,6 +60,28 @@ class EstimatorTest(unittest.TestCase):
         self.assertEqual(1, result.rejected_count)
         self.assertLess(result.upper_quartile_minor or 0, 600_000)
 
+    def test_tightly_clustered_quotes_with_zero_mad_preserve_nearby_prices(self) -> None:
+        base = replace(demo_quotes()[0], shipping_minor=0)
+        quotes = (
+            replace(base, provider_id="p1", price_minor=10_000),
+            replace(base, provider_id="p2", price_minor=10_000),
+            replace(base, provider_id="p3", price_minor=10_000),
+            replace(base, provider_id="p4", price_minor=10_100),
+            replace(base, provider_id="p5", price_minor=10_200),
+            replace(base, provider_id="p6", price_minor=999_900),
+        )
+        request = EstimateRequest(
+            currency="CNY",
+            as_of=datetime(2026, 7, 15, tzinfo=timezone.utc),
+            quotes=quotes,
+        )
+
+        result = estimate_price(request)
+
+        self.assertEqual(5, result.sample_count)
+        self.assertEqual(1, result.rejected_count)
+        self.assertLess(result.upper_quartile_minor or 0, 11_000)
+
 
 if __name__ == "__main__":
     unittest.main()

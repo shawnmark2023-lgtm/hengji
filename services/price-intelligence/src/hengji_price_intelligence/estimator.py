@@ -55,7 +55,16 @@ def _remove_outliers(quotes: list[MarketQuote]) -> list[MarketQuote]:
     absolute_deviations = [abs(value - center) for value in values]
     mad = median(absolute_deviations)
     if mad == 0:
-        return [quote for quote in quotes if quote.delivered_price_minor == center]
+        sorted_values = sorted(values)
+        q1 = _quantile(sorted_values, 0.25)
+        q3 = _quantile(sorted_values, 0.75)
+        iqr = q3 - q1
+        if iqr > 0:
+            lower = q1 - 1.5 * iqr
+            upper = q3 + 1.5 * iqr
+            return [quote for quote in quotes if lower <= quote.delivered_price_minor <= upper]
+        band = max(1, round(abs(center) * 0.2)) if center != 0 else 0
+        return [quote for quote in quotes if abs(quote.delivered_price_minor - center) <= band]
     threshold = 3.5 * 1.4826 * mad
     return [quote for quote in quotes if abs(quote.delivered_price_minor - center) <= threshold]
 

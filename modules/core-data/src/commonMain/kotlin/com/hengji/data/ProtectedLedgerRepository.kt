@@ -175,6 +175,33 @@ class ProtectedLedgerRepository private constructor(
         }
     }
 
+    override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) {
+        mutate<Unit> { current ->
+            require(current.marketQuotes.filter { it.assetId == asset.id }.all {
+                it.price.currency == asset.purchasePrice.currency
+            }) { "Existing quotes must use the asset purchase currency" }
+            val updatedTransactions = if (purchaseTransaction != null) {
+                val duplicate = purchaseTransaction.importFingerprint?.let { fingerprint ->
+                    current.transactions.firstOrNull {
+                        it.id != purchaseTransaction.id && it.importFingerprint == fingerprint
+                    }
+                }
+                if (duplicate != null) {
+                    current.transactions
+                } else {
+                    current.transactions.filterNot { it.id == purchaseTransaction.id } + purchaseTransaction
+                }
+            } else {
+                current.transactions
+            }
+            current.copy(
+                revision = checkedNextRevision(current.revision),
+                assets = current.assets.filterNot { it.id == asset.id } + asset,
+                transactions = updatedTransactions,
+            ) to Unit
+        }
+    }
+
     override suspend fun findAsset(id: AssetId): Asset? = mutex.withLock {
         refreshLocked()
         currentSnapshot.assets.firstOrNull { it.id == id }

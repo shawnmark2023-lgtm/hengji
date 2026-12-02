@@ -27,3 +27,7 @@ artifacts/*.apk
 artifacts/*.msi
 artifacts/*.skill
 artifacts/*.zip
+.qoder/
+docs/大创/
+scripts/build_dachuang_docs.py
+scripts/build_dachuang_pdf.py

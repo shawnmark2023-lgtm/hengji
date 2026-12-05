@@ -1,5 +1,18 @@
 # 测试与构建报告
 
+## 2026-12-05 Apple HIG & Material 3 全端 UI 重构与多端图标重绘验证记录
+
+遵循 Apple Human Interface Guidelines（Apple Wallet / Copilot Money 层次感、去框线表面层级、连续曲率超椭圆）与 Google Material Design 3（Tonal Surface Containers、双态导航图标、curated 9 分类语义色板），完成全端 UI 视觉重设计与品牌图标替换，并在所有端同步通过验证：
+
+| 验证维度 | 执行命令 | 实测结果 | 备注与边界 |
+| :--- | :--- | :--- | :--- |
+| 视觉图标与多端离屏渲染自检 | `VisualRenderAuditDesktopTest`（`HENGJI_VISUAL_AUDIT_DIR`）+ PNG 审查 | **通过：10 视图（Desktop Light/Dark、Compact Light/Dark、Ledger、Assets、Insights、Settings、AddDialog）实审通过** | 修复了新图标高亮点干扰及窄屏 `结余` 负号换行；新品牌图标同步至 Windows `.ico`、Android Adaptive/Mipmap、iOS `AppIcon.appiconset` 与 HarmonyOS `app_icon.png` |
+| Kotlin Compose 全端单测与构建 | `X:\gradlew.bat :apps:client:desktopTest :apps:client:androidApp:assembleDebug :modules:core-data:testAndroidHostTest :apps:client:compileKotlinIosArm64` | **全部通过（desktopTest 85/85、core-data 64/64、BUILD SUCCESSFUL）** | 覆盖全部 UI/工作流/5,000 笔真实数据集/华为多形态设备视口，并编译 Android APK 与 `iosArm64` KLIB |
+| 鸿蒙 TS 核心逻辑与 UI 同步 | `tsc --strict` + `node --test harmony_core.test.js` | **通过：5/5 用例（3 个套件），0 失败、0 跳过** | 同步更新 `HengjiHarmonyTheme.ets`、`Index.ets`、`HengjiQuickCard.ets` 与 `color.json` 至 Crystal Slate & Sapphire-Emerald 体系 |
+| 全量静态门禁与合规审计 | `check_formatting.py`、`check_harmony_readiness.py`、`check_apple_readiness.py`、`check_architecture.py`、`check_release_guards.py`、`check_reproducibility.py`、`check_supply_chain.py`、`validate_finance_app.py --project .` | **全部通过（0 错误、0 警告）** | `formatting`（218 文件）、`reproducibility`（1519 坐标 / 3648 校验产物）、`validate_finance_app`（752 文件，0 error / 0 warning） |
+
+---
+
 ## 2026-12-05 鸿蒙双轨全栈适配（HarmonyOS NEXT Stage/ArkTS + 华为多形态设备 & 平行视界）验证记录
 
 本轮在保留全部桌面端、Android 与 Apple KMP 基线能力的前提下，完成 **HarmonyOS 5.0+（NEXT）原生 Stage/ArkTS 工程（[apps/client/harmonyApp](../apps/client/harmonyApp/README.md)）** 与 **华为全形态设备（Pura X 方形外屏 / Mate X 双折痕 / Mate XT 三折屏 / HarmonyOS 4.x 平行视界）** 适配并验证：

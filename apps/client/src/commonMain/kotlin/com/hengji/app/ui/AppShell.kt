@@ -346,7 +346,7 @@ private fun CompactDockItem(
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            imageVector = item.icon,
+            imageVector = if (selected) item.selectedIcon else item.icon,
             contentDescription = null,
             modifier = Modifier.size(if (ultraNarrow) 18.dp else 20.dp),
             tint = contentColor,
@@ -383,7 +383,7 @@ private fun RailShell(
         if (compactHeight) {
             Surface(
                 modifier = Modifier.width(76.dp).fillMaxHeight(),
-                color = tokens.cardSurface,
+                color = tokens.sidebarSurface,
             ) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(vertical = 6.dp, horizontal = 4.dp),
@@ -420,7 +420,7 @@ private fun RailShell(
         } else {
             NavigationRail(
                 modifier = Modifier.fillMaxHeight(),
-                containerColor = tokens.cardSurface,
+                containerColor = tokens.sidebarSurface,
                 header = {
                     BrandBlock(compact = true, modifier = Modifier.padding(vertical = HengjiSpacing.md))
                     FloatingActionButton(
@@ -436,10 +436,11 @@ private fun RailShell(
                 },
             ) {
                 AppDestination.entries.forEach { item ->
+                    val selected = item == destination
                     NavigationRailItem(
-                        selected = item == destination,
+                        selected = selected,
                         onClick = { onDestinationChange(item) },
-                        icon = { Icon(item.icon, contentDescription = null) },
+                        icon = { Icon(if (selected) item.selectedIcon else item.icon, contentDescription = null) },
                         label = { Text(item.label, maxLines = 1) },
                         colors = NavigationRailItemDefaults.colors(
                             selectedIconColor = tokens.jade,
@@ -483,7 +484,7 @@ private fun DualPaneHingeShell(
             modifier = Modifier
                 .width(foldPosture.hingeLeft)
                 .fillMaxHeight(),
-            color = tokens.cardSurface,
+            color = tokens.sidebarSurface,
         ) {
             Column(
                 modifier = Modifier
@@ -565,7 +566,7 @@ private fun ExpandedShell(
     Row(Modifier.fillMaxSize()) {
         Surface(
             modifier = Modifier.width(248.dp).fillMaxHeight(),
-            color = tokens.cardSurface,
+            color = tokens.sidebarSurface,
         ) {
             Column(
                 modifier = Modifier
@@ -654,25 +655,16 @@ private fun EditorialSidebarItems(
                         onClick = { onDestinationChange(item) },
                     )
                     .semantics(mergeDescendants = true) {},
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = bgColor,
-                border = if (selected) BorderStroke(1.dp, tokens.jade.copy(alpha = 0.22f)) else null,
                 contentColor = if (selected) tokens.onJadeTint else MaterialTheme.colorScheme.onSurfaceVariant,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = HengjiSpacing.sm, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = HengjiSpacing.md, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier
-                            .width(3.dp)
-                            .height(28.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) tokens.jade else Color.Transparent),
-                    )
-                    Spacer(Modifier.width(HengjiSpacing.sm))
                     Icon(
-                        item.icon,
+                        if (selected) item.selectedIcon else item.icon,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                         tint = iconTint,
@@ -687,7 +679,11 @@ private fun EditorialSidebarItems(
                         Text(
                             item.supportingLabel,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (selected) {
+                                tokens.onJadeTint.copy(alpha = 0.78f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                 }

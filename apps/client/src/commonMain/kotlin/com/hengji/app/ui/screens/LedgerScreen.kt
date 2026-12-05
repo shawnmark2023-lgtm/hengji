@@ -52,6 +52,7 @@ import com.hengji.app.theme.HengjiTokens
 import com.hengji.app.theme.tabular
 import com.hengji.app.ui.components.CategoryAvatar
 import com.hengji.app.ui.components.HengjiInsetPanel
+import com.hengji.app.ui.components.HengjiListDivider
 import com.hengji.app.ui.components.ScreenHeader
 import com.hengji.app.ui.components.SectionCard
 import com.hengji.app.ui.components.StatusPill
@@ -331,7 +332,7 @@ fun LedgerScreen(
                 SectionCard(Modifier.fillMaxWidth()) {
                     Column {
                         chunk.forEachIndexed { index, transaction ->
-                            if (index > 0) HorizontalDivider(color = tokens.hairline)
+                            if (index > 0) HengjiListDivider()
                             LedgerRow(
                                 transaction = transaction,
                                 showDate = true,
@@ -363,7 +364,7 @@ fun LedgerScreen(
                     SectionCard(Modifier.fillMaxWidth()) {
                         Column {
                             dateTransactions.forEachIndexed { index, transaction ->
-                                if (index > 0) HorizontalDivider(color = tokens.hairline)
+                                if (index > 0) HengjiListDivider()
                                 LedgerRow(
                                     transaction = transaction,
                                     showDate = false,
@@ -562,7 +563,7 @@ private fun LedgerRow(
             Icon(
                 imageVector = Icons.Outlined.Delete,
                 contentDescription = "删除 ${transaction.merchant} 账单",
-                tint = tokens.expenseInk,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

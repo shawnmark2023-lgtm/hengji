@@ -54,7 +54,7 @@ data class ChartSegment(
     val color: Color,
 )
 
-/** Pure Compose Canvas donut chart displaying category composition around a center total readout. */
+/** Clean Apple/Material Canvas donut chart displaying category composition around a center readout. */
 @Composable
 fun CategoryDonutChart(
     segments: List<ChartSegment>,
@@ -64,7 +64,7 @@ fun CategoryDonutChart(
     modifier: Modifier = Modifier,
 ) {
     val tokens = HengjiTokens.colors
-    val gapAngle = if (segments.size > 1) 3f else 0f
+    val gapAngle = if (segments.size > 1) 2.5f else 0f
     var revealed by remember { mutableStateOf(reduceMotion) }
     LaunchedEffect(reduceMotion) {
         if (!revealed) revealed = true
@@ -82,7 +82,7 @@ fun CategoryDonutChart(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 18.dp.toPx()
+            val strokePx = 20.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
             val topLeft = Offset(inset, inset)
@@ -114,11 +114,6 @@ fun CategoryDonutChart(
                     currentStart += targetSweep + gapAngle
                 }
             }
-            drawCircle(
-                color = tokens.hairline.copy(alpha = 0.55f),
-                radius = (size.minDimension / 2f - strokePx - 4.dp.toPx()).coerceAtLeast(8f),
-                style = Stroke(width = 1.dp.toPx()),
-            )
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -139,7 +134,7 @@ fun CategoryDonutChart(
     }
 }
 
-/** Budget consumption bar with an animated fill, elapsed-month pace marker dot, and clear caption. */
+/** Budget consumption capsule gauge with haloed elapsed-month pace indicator and crisp caption. */
 @Composable
 fun BudgetPaceGauge(
     usedFraction: Float,
@@ -160,15 +155,15 @@ fun BudgetPaceGauge(
         animationSpec = tween(durationMillis = if (reduceMotion) 0 else 420, easing = FastOutSlowInEasing),
     )
     val effectiveFill = if (reduceMotion) usedFraction.coerceIn(0f, 1f) else animatedFill
-    val markerLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    val markerLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.50f)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(16.dp),
+                .height(18.dp),
         ) {
-            val barHeight = 8.dp.toPx()
+            val barHeight = 10.dp.toPx()
             val barTop = (size.height - barHeight) / 2f
             val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
             drawRoundRect(
@@ -195,8 +190,13 @@ fun BudgetPaceGauge(
                     cap = StrokeCap.Round,
                 )
                 drawCircle(
+                    color = tokens.cardSurface,
+                    radius = 5.dp.toPx(),
+                    center = Offset(elapsedX, size.height / 2f),
+                )
+                drawCircle(
                     color = fillColor,
-                    radius = 3.dp.toPx(),
+                    radius = 3.2.dp.toPx(),
                     center = Offset(elapsedX, size.height / 2f),
                 )
             }
@@ -216,7 +216,7 @@ fun BudgetPaceGauge(
     }
 }
 
-/** Pure Compose Canvas paired-bar trend chart comparing six months of income vs net spend. */
+/** Smooth paired-bar trend chart comparing six months of income vs net spend. */
 @Composable
 fun SixMonthCashflowChart(
     points: List<MonthlyCashflowPoint>,
@@ -246,16 +246,17 @@ fun SixMonthCashflowChart(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(108.dp),
+                .height(112.dp),
         ) {
             val count = points.size.coerceAtLeast(1)
             val slotWidth = size.width / count
-            val barWidth = (slotWidth * 0.24f).coerceIn(6.dp.toPx(), 16.dp.toPx())
-            val pairGap = 3.dp.toPx()
+            val barWidth = (slotWidth * 0.24f).coerceIn(7.dp.toPx(), 16.dp.toPx())
+            val pairGap = 3.5.dp.toPx()
             val topPad = 4.dp.toPx()
             val baselineY = size.height - 2.dp.toPx()
             val drawableHeight = (baselineY - topPad).coerceAtLeast(12f)
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+            val barCorner = CornerRadius(5.dp.toPx(), 5.dp.toPx())
 
             drawLine(
                 color = tokens.hairline.copy(alpha = 0.7f),
@@ -289,7 +290,7 @@ fun SixMonthCashflowChart(
                         color = tokens.expenseInk,
                         topLeft = Offset(centerX - pairGap / 2f - barWidth, baselineY - spendHeight),
                         size = Size(barWidth, spendHeight),
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        cornerRadius = barCorner,
                     )
                 }
 
@@ -299,7 +300,7 @@ fun SixMonthCashflowChart(
                         color = tokens.incomeInk,
                         topLeft = Offset(centerX + pairGap / 2f, baselineY - incomeHeight),
                         size = Size(barWidth, incomeHeight),
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        cornerRadius = barCorner,
                     )
                 }
             }

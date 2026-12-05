@@ -1,6 +1,7 @@
 export interface HengjiPalette {
   isDark: boolean;
   canvas: string;
+  sidebarSurface: string;
   cardSurface: string;
   elevatedSurface: string;
   insetWell: string;
@@ -13,6 +14,7 @@ export interface HengjiPalette {
   expenseInk: string;
   expenseTint: string;
   incomeInk: string;
+  incomeTint: string;
   assetInk: string;
   assetTint: string;
   warningInk: string;
@@ -22,67 +24,94 @@ export interface HengjiPalette {
 
 export const WARM_PAPER_LIGHT: HengjiPalette = {
   isDark: false,
-  canvas: '#F7F5F0',
+  canvas: '#F4F6FA',
+  sidebarSurface: '#EEF2F8',
   cardSurface: '#FFFFFF',
-  elevatedSurface: '#F1EDE3',
-  insetWell: '#ECE7DC',
-  hairline: '#E2DCD0',
-  jade: '#0F6E56',
-  jadeTint: '#DFF2EC',
-  onJadeTint: '#094435',
-  textPrimary: '#1A1C1A',
-  textSecondary: '#5D635E',
-  expenseInk: '#C44536',
-  expenseTint: '#FBE8E5',
-  incomeInk: '#0F6E56',
-  assetInk: '#2B5B84',
-  assetTint: '#E5EEF6',
-  warningInk: '#9C6215',
-  warningTint: '#F9EEDB',
+  elevatedSurface: '#EDF1F7',
+  insetWell: '#E2E8F0',
+  hairline: '#E3E8F0',
+  jade: '#155EEF',
+  jadeTint: '#EBF2FF',
+  onJadeTint: '#093285',
+  textPrimary: '#0F172A',
+  textSecondary: '#526075',
+  expenseInk: '#D92D20',
+  expenseTint: '#FEECEB',
+  incomeInk: '#068558',
+  incomeTint: '#E6F6EF',
+  assetInk: '#4F46E5',
+  assetTint: '#EEF0FF',
+  warningInk: '#C86A08',
+  warningTint: '#FEF3E2',
   categoryColors: [
-    '#0F6E56',
-    '#C44536',
-    '#2B5B84',
-    '#9C6215',
-    '#7B6B9E',
-    '#4F8A8B',
-    '#D48C46',
-    '#5C7AEA',
-    '#8E9AAF',
+    '#E11D48',
+    '#155EEF',
+    '#0D9488',
+    '#4F46E5',
+    '#9333EA',
+    '#DC2626',
+    '#D97706',
+    '#0284C7',
+    '#475569',
   ],
 };
 
 export const DEEP_FOREST_DARK: HengjiPalette = {
   isDark: true,
-  canvas: '#0D1512',
-  cardSurface: '#15211C',
-  elevatedSurface: '#1D2C26',
-  insetWell: '#1A2722',
-  hairline: '#283831',
-  jade: '#4CC3A1',
-  jadeTint: '#16382E',
-  onJadeTint: '#A9EAD6',
-  textPrimary: '#F0F4F1',
-  textSecondary: '#A4B2AA',
-  expenseInk: '#FF7D6B',
-  expenseTint: '#3B221F',
-  incomeInk: '#4CC3A1',
-  assetInk: '#7EB3E6',
-  assetTint: '#1C2E3D',
-  warningInk: '#E3B05C',
-  warningTint: '#362B19',
+  canvas: '#090D16',
+  sidebarSurface: '#0D1320',
+  cardSurface: '#111827',
+  elevatedSurface: '#192234',
+  insetWell: '#222E45',
+  hairline: '#222F46',
+  jade: '#529BFF',
+  jadeTint: '#15294B',
+  onJadeTint: '#D6E6FF',
+  textPrimary: '#F1F5F9',
+  textSecondary: '#94A3B8',
+  expenseInk: '#FB7185',
+  expenseTint: '#3B1822',
+  incomeInk: '#34D399',
+  incomeTint: '#103329',
+  assetInk: '#818CF8',
+  assetTint: '#1E2248',
+  warningInk: '#FBBF24',
+  warningTint: '#36280E',
   categoryColors: [
-    '#4CC3A1',
-    '#FF7D6B',
-    '#7EB3E6',
-    '#E3B05C',
-    '#A494C7',
-    '#6FB3B5',
-    '#E8A666',
-    '#7E99F5',
-    '#A2B0C4',
+    '#FB7185',
+    '#60A5FA',
+    '#2DD4BF',
+    '#818CF8',
+    '#C084FC',
+    '#F87171',
+    '#FBBF24',
+    '#38BDF8',
+    '#94A3B8',
   ],
 };
+
+export function categoryAccentColorHm(categoryLabel: string, isDark: boolean): string {
+  switch (categoryLabel) {
+    case '餐饮':
+      return isDark ? '#FB7185' : '#E11D48';
+    case '交通':
+      return isDark ? '#60A5FA' : '#155EEF';
+    case '居家':
+      return isDark ? '#2DD4BF' : '#0D9488';
+    case '数码':
+      return isDark ? '#818CF8' : '#4F46E5';
+    case '服饰':
+      return isDark ? '#C084FC' : '#9333EA';
+    case '医疗':
+      return isDark ? '#F87171' : '#DC2626';
+    case '娱乐':
+      return isDark ? '#FBBF24' : '#D97706';
+    case '学习':
+      return isDark ? '#38BDF8' : '#0284C7';
+    default:
+      return isDark ? '#94A3B8' : '#475569';
+  }
+}
 
 export function resolvePalette(mode: 'SYSTEM' | 'LIGHT' | 'DARK', systemDark: boolean): HengjiPalette {
   if (mode === 'DARK') {

@@ -107,7 +107,7 @@ class VisualRenderAuditDesktopTest {
             onNode(hasText("取消") and hasClickAction()).performClick()
             waitForIdle()
 
-            // Dark Mode capture
+            // Dark Mode capture (expanded desktop)
             navigateTo("设置")
             onNode(hasScrollToNodeAction()).performScrollToNode(hasText("深色"))
             onNode(hasText("深色") and hasClickAction()).performClick()
@@ -116,7 +116,7 @@ class VisualRenderAuditDesktopTest {
             saveRootPng(File(outDir, "overview-desktop-dark.png"))
         }
 
-        // Compact phone screenshot (390x760 inside 1024x768 Skiko surface)
+        // Compact phone screenshot — Light & Dark (390x760 inside 1024x768 Skiko surface)
         runComposeUiTest {
             val gateway = PreviewLedgerGateway(InMemoryLedgerRepository(demoSnapshot))
             setContent {
@@ -135,6 +135,15 @@ class VisualRenderAuditDesktopTest {
             waitForIdle()
             navigateTo("首页")
             saveRootPng(File(outDir, "overview-compact-light.png"))
+            navigateTo("账单")
+            saveRootPng(File(outDir, "ledger-compact-light.png"))
+
+            navigateTo("设置")
+            onNode(verticalPage).performScrollToNode(hasText("深色"))
+            onNode(hasText("深色") and hasClickAction()).performClick()
+            waitForIdle()
+            navigateTo("首页")
+            saveRootPng(File(outDir, "overview-compact-dark.png"))
         }
     }
 

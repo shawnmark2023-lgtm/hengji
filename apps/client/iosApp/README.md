@@ -2,7 +2,7 @@
 
 `HengjiIOSApp.swift` and `ContentView.swift` are the native SwiftUI host for the
 `HengjiClient` framework. Open this folder in Xcode by adding the files to an iOS
-15+ application target, include `iosApp/PrivacyInfo.xcprivacy` in the target's
+15+ application target, include `iosApp/PrivacyInfo.xcprivacy` and `iosApp/Assets.xcassets` in the target's
 resources, use `Configuration/Config.xcconfig`, and add this build phase before
 **Compile Sources**:
 

@@ -25,7 +25,13 @@ import { HarmonyAnalyticsSummary, HarmonyInsightsEngine } from '../core/HarmonyI
 import { ExactMath, MinorUnitsParser, formatMoney, sanitizeMoneyInput } from '../core/MoneyCore';
 import { HarmonyDocumentBridge } from '../storage/HarmonyDocumentBridge';
 import { HuksProtectedLedgerStore } from '../storage/HuksProtectedLedgerStore';
-import { DEEP_FOREST_DARK, HengjiPalette, WARM_PAPER_LIGHT, resolvePalette } from '../theme/HengjiHarmonyTheme';
+import {
+  DEEP_FOREST_DARK,
+  HengjiPalette,
+  WARM_PAPER_LIGHT,
+  categoryAccentColorHm,
+  resolvePalette,
+} from '../theme/HengjiHarmonyTheme';
 import {
   HarmonyWindowMetrics,
   classifyHarmonyShell,
@@ -441,13 +447,25 @@ struct Index {
 
   @Builder
   NavigationRail(compactHeight: boolean) {
-    Column({ space: compactHeight ? 6 : 12 }) {
-      Text('恒迹').fontSize(compactHeight ? 18 : 22).fontWeight(FontWeight.Bold).fontColor(this.palette().jade)
+    Column({ space: compactHeight ? 8 : 12 }) {
+      Row({ space: 10 }) {
+        Image($r('app.media.app_icon'))
+          .width(compactHeight ? 24 : 30)
+          .height(compactHeight ? 24 : 30)
+          .borderRadius(8)
+        Text('恒迹')
+          .fontSize(compactHeight ? 17 : 20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textPrimary)
+      }.width('100%')
+
       Button('+ 记一笔')
         .width('100%')
-        .height(compactHeight ? 34 : 42)
+        .height(compactHeight ? 36 : 42)
+        .borderRadius(14)
         .backgroundColor(this.palette().jade)
         .fontColor('#FFFFFF')
+        .fontWeight(FontWeight.SemiBold)
         .onClick(() => {
           this.showEntrySheet = true;
         })
@@ -457,24 +475,26 @@ struct Index {
       this.NavButton(3, '智能分析')
       this.NavButton(4, '设置')
       Blank()
-      Text('仅本机 HUKS 加密')
+      Text('零账户 · HUKS 加密')
         .fontSize(11)
-        .fontColor(this.palette().textSecondary)
+        .fontColor(this.palette().incomeInk)
     }
-    .width(compactHeight ? 120 : 184)
+    .width(compactHeight ? 132 : 196)
     .height('100%')
     .padding(compactHeight ? 10 : 16)
-    .backgroundColor(this.palette().cardSurface)
+    .backgroundColor(this.palette().sidebarSurface)
+    .border({ width: { right: 0.75 }, color: this.palette().hairline })
   }
 
   @Builder
   NavButton(index: TabIndex, label: string) {
     Button(label)
       .width('100%')
-      .height(38)
+      .height(40)
+      .borderRadius(12)
       .backgroundColor(this.activeTab === index ? this.palette().jadeTint : Color.Transparent)
-      .fontColor(this.activeTab === index ? this.palette().jade : this.palette().textPrimary)
-      .fontWeight(this.activeTab === index ? FontWeight.Bold : FontWeight.Normal)
+      .fontColor(this.activeTab === index ? this.palette().onJadeTint : this.palette().textSecondary)
+      .fontWeight(this.activeTab === index ? FontWeight.Bold : FontWeight.Medium)
       .onClick(() => {
         this.activeTab = index;
       })
@@ -490,15 +510,15 @@ struct Index {
       this.DockTab(4, '设置', squareCover)
     }
     .width('100%')
-    .height(squareCover ? 50 : 66)
-    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+    .height(squareCover ? 50 : 64)
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor(this.palette().cardSurface)
-    .border({ width: { top: 1 }, color: this.palette().hairline })
+    .border({ width: { top: 0.75 }, color: this.palette().hairline })
   }
 
   @Builder
   DockTab(index: TabIndex, label: string, compact: boolean) {
-    Column() {
+    Column({ space: 2 }) {
       Text(label)
         .fontSize(compact ? 11 : 13)
         .fontWeight(this.activeTab === index ? FontWeight.Bold : FontWeight.Medium)
@@ -508,7 +528,7 @@ struct Index {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .backgroundColor(this.activeTab === index ? this.palette().jadeTint : Color.Transparent)
-    .borderRadius(14)
+    .borderRadius(16)
     .onClick(() => {
       this.activeTab = index;
     })
@@ -535,15 +555,22 @@ struct Index {
       Column({ space: 14 }) {
         Row() {
           Column({ space: 4 }) {
-            Text('零账户 · 零云端上传').fontSize(12).fontColor(this.palette().jade)
-            Text('这个月过得怎么样').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.palette().textPrimary)
+            Text('零账户 · 零云端上传')
+              .fontSize(12)
+              .fontWeight(FontWeight.SemiBold)
+              .fontColor(this.palette().jade)
+            Text('这个月过得怎么样')
+              .fontSize(25)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().textPrimary)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
 
           Text('仅保存在本机')
             .fontSize(11)
-            .fontColor(this.palette().onJadeTint)
-            .backgroundColor(this.palette().jadeTint)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .fontWeight(FontWeight.SemiBold)
+            .fontColor(this.palette().incomeInk)
+            .backgroundColor(this.palette().incomeTint)
+            .padding({ left: 11, right: 11, top: 5, bottom: 5 })
             .borderRadius(16)
         }.width('100%')
 
@@ -567,52 +594,77 @@ struct Index {
             }
           }
           .width('100%')
-          .padding(16)
+          .padding(18)
           .backgroundColor(this.palette().cardSurface)
-          .borderRadius(18)
+          .border({ width: 0.75, color: this.palette().hairline })
+          .borderRadius(22)
         } else {
-          Column({ space: 10 }) {
+          Column({ space: 14 }) {
             Row() {
               Text(this.analytics.isHistoricalAnchor ? `最近账单月（${this.analytics.anchorMonthKey}）` : '本月概览')
-                .fontSize(17)
+                .fontSize(18)
                 .fontWeight(FontWeight.SemiBold)
                 .fontColor(this.palette().textPrimary)
                 .layoutWeight(1)
               Button(this.snapshot.insightPreferences.monthlyBudgetMinor === null ? '设置预算' : '修改预算')
                 .height(30)
                 .fontSize(12)
+                .borderRadius(15)
                 .backgroundColor(this.palette().jadeTint)
-                .fontColor(this.palette().jade)
+                .fontColor(this.palette().onJadeTint)
                 .onClick(() => {
                   this.showBudgetDialog = true;
                 })
             }.width('100%')
 
-            Row({ space: 8 }) {
-              this.MetricWell('当期支出', formatMoney(this.analytics.periodSpendMinor), this.palette().expenseInk)
+            Column({ space: 2 }) {
+              Text('当期支出')
+                .fontSize(12)
+                .fontWeight(FontWeight.SemiBold)
+                .fontColor(this.palette().textSecondary)
+              Text(formatMoney(this.analytics.periodSpendMinor))
+                .fontSize(30)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().expenseInk)
+              Text('退款已从支出中扣除')
+                .fontSize(11)
+                .fontColor(this.palette().textSecondary)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+
+            Row({ space: 10 }) {
               this.MetricWell('当期收入', formatMoney(this.analytics.periodIncomeMinor), this.palette().incomeInk)
-              this.MetricWell('净结余', formatMoney(this.analytics.periodBalanceMinor, 'CNY', true),
-                this.analytics.periodBalanceMinor >= 0 ? this.palette().jade : this.palette().expenseInk)
+              this.MetricWell(
+                '净结余',
+                formatMoney(this.analytics.periodBalanceMinor, 'CNY', true),
+                this.analytics.periodBalanceMinor >= 0 ? this.palette().jade : this.palette().expenseInk
+              )
             }.width('100%')
 
             if (this.analytics.categoryBreakdown.length > 0) {
-              Row({ space: 14 }) {
+              Row({ space: 16 }) {
                 Canvas(this.donutCanvas)
-                  .width(120)
-                  .height(120)
+                  .width(124)
+                  .height(124)
                   .onReady(() => {
                     this.drawDonutChart();
                   })
-                Column({ space: 6 }) {
-                  ForEach(this.analytics.categoryBreakdown.slice(0, 5), (item, idx) => {
-                    Row() {
+                Column({ space: 8 }) {
+                  ForEach(this.analytics.categoryBreakdown.slice(0, 5), (item) => {
+                    Row({ space: 6 }) {
+                      Row()
+                        .width(8)
+                        .height(8)
+                        .borderRadius(4)
+                        .backgroundColor(categoryAccentColorHm(item.label, this.palette().isDark))
                       Text(`${item.label} ${item.sharePercent}%`)
                         .fontSize(12)
-                        .fontColor(this.palette().categoryColors[idx % this.palette().categoryColors.length])
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette().textPrimary)
                         .layoutWeight(1)
                       Text(formatMoney(item.netSpendMinor))
                         .fontSize(12)
-                        .fontColor(this.palette().textPrimary)
+                        .fontWeight(FontWeight.SemiBold)
+                        .fontColor(this.palette().textSecondary)
                     }.width('100%')
                   })
                 }.layoutWeight(1)
@@ -620,9 +672,10 @@ struct Index {
             }
           }
           .width('100%')
-          .padding(16)
+          .padding(18)
           .backgroundColor(this.palette().cardSurface)
-          .borderRadius(18)
+          .border({ width: 0.75, color: this.palette().hairline })
+          .borderRadius(24)
         }
       }.padding(16)
     }.width('100%').height('100%')
@@ -630,22 +683,29 @@ struct Index {
 
   private drawDonutChart(): void {
     const ctx = this.donutCanvas;
-    ctx.clearRect(0, 0, 120, 120);
+    ctx.clearRect(0, 0, 124, 124);
     const total = this.analytics.categoryBreakdown.reduce((acc, item) => acc + item.netSpendMinor, 0);
     if (total <= 0) {
       return;
     }
+    ctx.beginPath();
+    ctx.lineWidth = 18;
+    ctx.strokeStyle = this.palette().insetWell;
+    ctx.arc(62, 62, 46, 0, Math.PI * 2);
+    ctx.stroke();
+
     let startAngle = -Math.PI / 2;
-    const colors = this.palette().categoryColors;
+    const isDark = this.palette().isDark;
+    const gap = this.analytics.categoryBreakdown.length > 1 ? 0.04 : 0;
     for (let i = 0; i < this.analytics.categoryBreakdown.length; i++) {
       const slice = this.analytics.categoryBreakdown[i];
-      const sweep = (slice.netSpendMinor / total) * Math.PI * 2;
+      const sweep = Math.max(0.03, (slice.netSpendMinor / total) * (Math.PI * 2 - gap * this.analytics.categoryBreakdown.length));
       ctx.beginPath();
-      ctx.lineWidth = 16;
-      ctx.strokeStyle = colors[i % colors.length];
-      ctx.arc(60, 60, 44, startAngle, startAngle + sweep);
+      ctx.lineWidth = 18;
+      ctx.strokeStyle = categoryAccentColorHm(slice.label, isDark);
+      ctx.arc(62, 62, 46, startAngle, startAngle + sweep);
       ctx.stroke();
-      startAngle += sweep;
+      startAngle += sweep + gap;
     }
   }
 
@@ -653,12 +713,12 @@ struct Index {
   MetricWell(label: string, val: string, ink: string) {
     Column({ space: 4 }) {
       Text(label).fontSize(11).fontColor(this.palette().textSecondary)
-      Text(val).fontSize(15).fontWeight(FontWeight.Bold).fontColor(ink)
+      Text(val).fontSize(16).fontWeight(FontWeight.Bold).fontColor(ink)
     }
     .layoutWeight(1)
-    .padding(10)
-    .backgroundColor(this.palette().insetWell)
-    .borderRadius(12)
+    .padding(12)
+    .backgroundColor(this.palette().elevatedSurface)
+    .borderRadius(14)
     .alignItems(HorizontalAlign.Start)
   }
 

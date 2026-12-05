@@ -51,6 +51,7 @@ import com.hengji.app.model.EntryKind
 import com.hengji.app.model.formatMoney
 import com.hengji.app.theme.HengjiSpacing
 import com.hengji.app.theme.HengjiTokens
+import com.hengji.app.theme.categoryAccentColor
 import com.hengji.app.theme.tabular
 import com.hengji.app.ui.components.BudgetPaceGauge
 import com.hengji.app.ui.components.CategoryAvatar
@@ -59,6 +60,7 @@ import com.hengji.app.ui.components.CategoryProgress
 import com.hengji.app.ui.components.ChartSegment
 import com.hengji.app.ui.components.HengjiHeroCard
 import com.hengji.app.ui.components.HengjiInsetPanel
+import com.hengji.app.ui.components.HengjiListDivider
 import com.hengji.app.ui.components.LocalOnlyBadge
 import com.hengji.app.ui.components.ScreenHeader
 import com.hengji.app.ui.components.SectionCard
@@ -274,7 +276,7 @@ fun OverviewScreen(
                             }
                             Spacer(Modifier.height(HengjiSpacing.xs))
                             transactions.take(4).forEachIndexed { index, transaction ->
-                                if (index > 0) HorizontalDivider(color = HengjiTokens.colors.hairline)
+                                if (index > 0) HengjiListDivider()
                                 OverviewTransactionRow(
                                     transaction = transaction,
                                     onClick = { onEditTransaction(transaction.id) },
@@ -282,7 +284,7 @@ fun OverviewScreen(
                             }
                         } else {
                             currentTransactions.take(4).forEachIndexed { index, transaction ->
-                                if (index > 0) HorizontalDivider(color = HengjiTokens.colors.hairline)
+                                if (index > 0) HengjiListDivider()
                                 OverviewTransactionRow(
                                     transaction = transaction,
                                     onClick = { onEditTransaction(transaction.id) },
@@ -341,17 +343,36 @@ private fun MonthlyCashflowSummary(
         Column(verticalArrangement = Arrangement.spacedBy(HengjiSpacing.md)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val stackedHeader = maxWidth < 500.dp
+                val momPositive = hasPreviousTransactions && momDelta > 0L
+                val momContainer = when {
+                    !hasPreviousTransactions -> tokens.elevatedSurface
+                    momPositive -> tokens.expenseTint
+                    momDelta < 0L -> tokens.incomeTint
+                    else -> tokens.elevatedSurface
+                }
+                val momInk = when {
+                    !hasPreviousTransactions -> MaterialTheme.colorScheme.onSurfaceVariant
+                    momPositive -> tokens.expenseInk
+                    momDelta < 0L -> tokens.incomeInk
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 if (stackedHeader) {
-                    Column(verticalArrangement = Arrangement.spacedBy(HengjiSpacing.xxs)) {
-                        Text(
-                            if (isCurrentMonth) "本月概览" else "$selectedMonthKey 概览",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            "退款已从支出中扣除 · $momLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(HengjiSpacing.xs)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (isCurrentMonth) "本月概览" else "$selectedMonthKey 概览",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            StatusPill(
+                                text = momLabel,
+                                containerColor = momContainer,
+                                contentColor = momInk,
+                            )
+                        }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -372,15 +393,19 @@ private fun MonthlyCashflowSummary(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(HengjiSpacing.sm),
+                        ) {
                             Text(
                                 if (isCurrentMonth) "本月概览" else "$selectedMonthKey 概览",
                                 style = MaterialTheme.typography.titleLarge,
                             )
-                            Text(
-                                "退款已从支出中扣除 · $momLabel",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            StatusPill(
+                                text = momLabel,
+                                containerColor = momContainer,
+                                contentColor = momInk,
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -399,22 +424,66 @@ private fun MonthlyCashflowSummary(
 
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 if (maxWidth < 620.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(HengjiSpacing.xs)) {
-                        SummaryValue("支出", formatMoney(spendMinor), tokens.expenseInk, Modifier.fillMaxWidth())
-                        SummaryValue("收入", formatMoney(incomeMinor), tokens.incomeInk, Modifier.fillMaxWidth())
-                        SummaryValue(
-                            "结余",
-                            formatMoney(balanceMinor, showSign = true),
-                            if (balanceMinor >= 0) tokens.jade else tokens.expenseInk,
-                            Modifier.fillMaxWidth(),
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(HengjiSpacing.sm)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "支出",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                formatMoney(spendMinor),
+                                style = MaterialTheme.typography.displaySmall.tabular(),
+                                color = tokens.expenseInk,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "退款已从支出中扣除",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(HengjiSpacing.sm),
+                        ) {
+                            SummaryValue("收入", formatMoney(incomeMinor), tokens.incomeInk, Modifier.weight(1f), compact = true)
+                            SummaryValue(
+                                "结余",
+                                formatMoney(balanceMinor, showSign = true),
+                                if (balanceMinor >= 0) tokens.jade else tokens.expenseInk,
+                                Modifier.weight(1f),
+                                compact = true,
+                            )
+                        }
                     }
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(HengjiSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SummaryValue("支出", formatMoney(spendMinor), tokens.expenseInk, Modifier.weight(1f))
+                        Column(
+                            modifier = Modifier.weight(1.25f).padding(vertical = HengjiSpacing.xxs),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "支出",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                formatMoney(spendMinor),
+                                style = MaterialTheme.typography.displaySmall.tabular(),
+                                color = tokens.expenseInk,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "退款已从支出中扣除",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         SummaryValue("收入", formatMoney(incomeMinor), tokens.incomeInk, Modifier.weight(1f))
                         SummaryValue(
                             "结余",
@@ -609,6 +678,7 @@ private fun SummaryValue(
     value: String,
     valueColor: Color,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     HengjiInsetPanel(modifier = modifier.semantics(mergeDescendants = true) {}) {
         Column {
@@ -620,9 +690,11 @@ private fun SummaryValue(
             Spacer(Modifier.height(2.dp))
             Text(
                 value,
-                style = MaterialTheme.typography.headlineMedium.tabular(),
+                style = (if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium).tabular(),
                 color = valueColor,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -744,18 +816,7 @@ private fun SpendingComposition(
         .filter { it.value > 0L }
         .sortedByDescending { it.value }
     val total = breakdown.fold(0L) { acc, entry -> ExactMath.add(acc, entry.value) }.coerceAtLeast(1L)
-    val palette = listOf(
-        tokens.jade,
-        tokens.expenseInk,
-        tokens.assetInk,
-        tokens.warningInk,
-        Color(0xFF7B6B9E),
-        Color(0xFF4F8A8B),
-        Color(0xFFD48C46),
-        Color(0xFF5C7AEA),
-        Color(0xFF8E9AAF),
-    )
-    val segments = breakdown.mapIndexed { index, item ->
+    val segments = breakdown.map { item ->
         val share = ExactMath.multiplyDivideRounded(
             value = item.value,
             multiplier = 100L,
@@ -774,7 +835,7 @@ private fun SpendingComposition(
             formattedAmount = formatMoney(item.value),
             sharePercent = share,
             fraction = fraction,
-            color = palette[index % palette.size],
+            color = categoryAccentColor(item.key, tokens.isDark),
         )
     }
 

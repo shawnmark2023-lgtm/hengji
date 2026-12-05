@@ -1,13 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-labelledby="title desc">
   <title id="title">Hengji app icon</title>
-  <desc id="desc">A warm gold lasting trace joins two rails on a deep teal field.</desc>
-  <rect x="8" y="8" width="92" height="92" rx="20" fill="#143F3A"/>
-  <path
-    d="M36 75V33 M36 61C44 53 50 54 57 52C64 50 69 44 72 37 M72 33V75"
-    fill="none"
-    stroke="#F4C982"
-    stroke-width="8"
-    stroke-linecap="round"
-    stroke-linejoin="round"/>
+  <desc id="desc">Precision sapphire-and-emerald dual-pillar emblem joined by an ascending value trajectory curve.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="8%" y1="6%" x2="92%" y2="94%">
+      <stop offset="0%" stop-color="#10264C"/>
+      <stop offset="50%" stop-color="#0B1833"/>
+      <stop offset="100%" stop-color="#071022"/>
+    </linearGradient>
+    <radialGradient id="cobaltGlow" cx="28%" cy="22%" r="58%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tealGlow" cx="78%" cy="82%" r="54%">
+      <stop offset="0%" stop-color="#0D9488" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0D9488" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="leftPillar" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="rightPillar" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="bridgeGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#99F6E4"/>
+    </linearGradient>
+  </defs>
+  <path d="M29,8 L79,8 C94,8 100,14 100,29 L100,79 C100,94 94,100 79,100 L29,100 C14,100 8,94 8,79 L8,29 C8,14 14,8 29,8 Z" fill="url(#bgGrad)"/>
+  <path d="M29,8 L79,8 C94,8 100,14 100,29 L100,79 C100,94 94,100 79,100 L29,100 C14,100 8,94 8,79 L8,29 C8,14 14,8 29,8 Z" fill="url(#cobaltGlow)"/>
+  <path d="M29,8 L79,8 C94,8 100,14 100,29 L100,79 C100,94 94,100 79,100 L29,100 C14,100 8,94 8,79 L8,29 C8,14 14,8 29,8 Z" fill="url(#tealGlow)"/>
+  <rect x="27" y="30" width="12" height="48" rx="6" fill="url(#leftPillar)"/>
+  <rect x="69" y="24" width="12" height="54" rx="6" fill="url(#rightPillar)"/>
+  <path d="M33,61 C47,61 61,41 75,41" fill="none" stroke="url(#bridgeGrad)" stroke-width="11" stroke-linecap="round"/>
 </svg>

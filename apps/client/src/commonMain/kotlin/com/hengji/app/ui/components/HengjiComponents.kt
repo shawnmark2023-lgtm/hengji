@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.MedicalServices
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
@@ -59,6 +61,7 @@ import com.hengji.app.generated.resources.app_tagline
 import com.hengji.app.generated.resources.ic_hengji_mark
 import com.hengji.app.theme.HengjiSpacing
 import com.hengji.app.theme.HengjiTokens
+import com.hengji.app.theme.categoryAccentColor
 import com.hengji.app.theme.tabular
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
@@ -72,20 +75,13 @@ fun BrandBlock(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = HengjiTokens.colors.jadeTint,
-            border = BorderStroke(1.dp, HengjiTokens.colors.hairline),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Image(
-                    painter = painterResource(Res.drawable.ic_hengji_mark),
-                    contentDescription = if (compact) stringResource(Res.string.app_name) else null,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-        }
+        Image(
+            painter = painterResource(Res.drawable.ic_hengji_mark),
+            contentDescription = if (compact) stringResource(Res.string.app_name) else null,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp)),
+        )
         if (!compact) {
             Spacer(Modifier.width(HengjiSpacing.sm))
             Column {
@@ -180,10 +176,9 @@ fun LocalOnlyBadge(modifier: Modifier = Modifier) {
     val tokens = HengjiTokens.colors
     Surface(
         modifier = modifier.semantics(mergeDescendants = true) {},
-        color = tokens.jadeTint,
-        contentColor = tokens.onJadeTint,
+        color = tokens.incomeTint,
+        contentColor = tokens.incomeInk,
         shape = CircleShape,
-        border = BorderStroke(1.dp, tokens.jade.copy(alpha = 0.22f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -192,8 +187,8 @@ fun LocalOnlyBadge(modifier: Modifier = Modifier) {
             Icon(
                 imageVector = Icons.Default.Lock,
                 contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = tokens.jade,
+                modifier = Modifier.size(13.dp),
+                tint = tokens.incomeInk,
             )
             Spacer(Modifier.width(6.dp))
             Text("仅保存在本机", style = MaterialTheme.typography.labelLarge)
@@ -201,7 +196,7 @@ fun LocalOnlyBadge(modifier: Modifier = Modifier) {
     }
 }
 
-/** Semantic icon + soft tonal circle for all 9 lifestyle categories. */
+/** Semantic icon + soft tonal squircle badge for all 9 lifestyle categories. */
 @Composable
 fun CategoryAvatar(
     category: String,
@@ -210,19 +205,18 @@ fun CategoryAvatar(
     accentOverride: Color? = null,
 ) {
     val tokens = HengjiTokens.colors
-    val spec = categoryVisualSpec(category, tokens)
-    val tint = accentOverride ?: spec.tint
-    val iconBg = if (accentOverride != null) accentOverride.copy(alpha = 0.14f) else spec.background
+    val tint = accentOverride ?: categoryAccentColor(category, tokens.isDark)
+    val bgAlpha = if (tokens.isDark) 0.20f else 0.12f
+    val squircle = RoundedCornerShape((size.value * 0.30f).dp)
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(iconBg)
-            .border(1.dp, tint.copy(alpha = 0.18f), CircleShape),
+            .clip(squircle)
+            .background(tint.copy(alpha = bgAlpha)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = spec.icon,
+            imageVector = categoryIcon(category),
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size((size.value * 0.48f).dp),
@@ -230,28 +224,32 @@ fun CategoryAvatar(
     }
 }
 
-private data class CategoryVisualSpec(
-    val icon: ImageVector,
-    val tint: Color,
-    val background: Color,
-)
-
-private fun categoryVisualSpec(
-    category: String,
-    tokens: com.hengji.app.theme.HengjiExtendedColors,
-): CategoryVisualSpec = when (category) {
-    "餐饮" -> CategoryVisualSpec(Icons.Outlined.Restaurant, tokens.expenseInk, tokens.expenseTint)
-    "交通" -> CategoryVisualSpec(Icons.Outlined.DirectionsCar, tokens.assetInk, tokens.assetTint)
-    "居家" -> CategoryVisualSpec(Icons.Outlined.Home, tokens.jade, tokens.jadeTint)
-    "数码" -> CategoryVisualSpec(Icons.Outlined.PhoneAndroid, tokens.assetInk, tokens.assetTint)
-    "服饰" -> CategoryVisualSpec(Icons.Outlined.Checkroom, tokens.warningInk, tokens.warningTint)
-    "医疗" -> CategoryVisualSpec(Icons.Outlined.MedicalServices, tokens.expenseInk, tokens.expenseTint)
-    "娱乐" -> CategoryVisualSpec(Icons.Outlined.Movie, tokens.warningInk, tokens.warningTint)
-    "学习" -> CategoryVisualSpec(Icons.AutoMirrored.Outlined.MenuBook, tokens.jade, tokens.jadeTint)
-    else -> CategoryVisualSpec(Icons.Outlined.Category, tokens.jade, tokens.elevatedSurface)
+private fun categoryIcon(category: String): ImageVector = when (category) {
+    "餐饮" -> Icons.Outlined.Restaurant
+    "交通" -> Icons.Outlined.DirectionsCar
+    "居家" -> Icons.Outlined.Home
+    "数码" -> Icons.Outlined.PhoneAndroid
+    "服饰" -> Icons.Outlined.Checkroom
+    "医疗" -> Icons.Outlined.MedicalServices
+    "娱乐" -> Icons.Outlined.Movie
+    "学习" -> Icons.AutoMirrored.Outlined.MenuBook
+    else -> Icons.Outlined.Category
 }
 
-/** Editorial Hero surface used for the primary top summary card on each screen. */
+/** Apple HIG / Material 3 inset list separator respecting leading category badge alignment. */
+@Composable
+fun HengjiListDivider(
+    insetStart: Dp = 50.dp,
+    modifier: Modifier = Modifier,
+) {
+    HorizontalDivider(
+        modifier = modifier.padding(start = insetStart),
+        thickness = 0.75.dp,
+        color = HengjiTokens.colors.hairline.copy(alpha = 0.85f),
+    )
+}
+
+/** Flagship Hero card with subtle diagonal top-left studio glow and clean depth elevation. */
 @Composable
 fun HengjiHeroCard(
     modifier: Modifier = Modifier,
@@ -263,16 +261,19 @@ fun HengjiHeroCard(
         modifier = modifier,
         color = tokens.cardSurface,
         shape = MaterialTheme.shapes.extraLarge,
-        border = BorderStroke(1.dp, tokens.hairline),
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = tokens.hairline.copy(alpha = if (tokens.isDark) 1f else 0.7f),
+        ),
         shadowElevation = if (tokens.isDark) 0.dp else 2.dp,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.verticalGradient(
+                    Brush.linearGradient(
                         colors = listOf(
-                            accentStripeColor.copy(alpha = if (tokens.isDark) 0.11f else 0.06f),
+                            accentStripeColor.copy(alpha = if (tokens.isDark) 0.14f else 0.06f),
                             Color.Transparent,
                         ),
                     ),
@@ -284,7 +285,7 @@ fun HengjiHeroCard(
     }
 }
 
-/** Tonal recessed well for nested callouts, metrics strips, and disclosures. */
+/** Borderless tonal surface well following M3 surface-container layering without nested wireframes. */
 @Composable
 fun HengjiInsetPanel(
     modifier: Modifier = Modifier,
@@ -296,7 +297,6 @@ fun HengjiInsetPanel(
         modifier = modifier,
         color = tokens.elevatedSurface,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, tokens.hairline),
     ) {
         Box(Modifier.padding(contentPadding)) {
             content()
@@ -317,7 +317,8 @@ fun MetricCard(
         modifier = modifier.semantics(mergeDescendants = true) {},
         color = tokens.cardSurface,
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, tokens.hairline),
+        border = BorderStroke(0.75.dp, tokens.hairline.copy(alpha = if (tokens.isDark) 1f else 0.7f)),
+        shadowElevation = if (tokens.isDark) 0.dp else 1.dp,
     ) {
         Column(Modifier.padding(HengjiSpacing.md)) {
             Row(
@@ -394,6 +395,8 @@ fun CategoryProgress(
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                 color = color,
                 trackColor = tokens.insetWell,
+                strokeCap = StrokeCap.Round,
+                drawStopIndicator = {},
             )
         }
     }
@@ -409,7 +412,8 @@ fun SectionCard(
         modifier = modifier,
         color = tokens.cardSurface,
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, tokens.hairline),
+        border = BorderStroke(0.75.dp, tokens.hairline.copy(alpha = if (tokens.isDark) 1f else 0.7f)),
+        shadowElevation = if (tokens.isDark) 0.dp else 1.dp,
     ) {
         Box(Modifier.padding(HengjiSpacing.lg)) {
             content()
@@ -429,7 +433,6 @@ fun StatusPill(
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.12f)),
     ) {
         Text(
             text = text,
@@ -441,7 +444,7 @@ fun StatusPill(
 }
 
 /**
- * Navigation-chrome floating glass bar; intentionally excluded from dense financial rows.
+ * Floating translucent dock container following Apple HIG & M3 Expressive navigation bar styling.
  */
 @Composable
 fun GlassSurface(
@@ -454,14 +457,14 @@ fun GlassSurface(
     val edge = Brush.linearGradient(
         colors = listOf(
             tokens.glassBorder,
-            tokens.hairline,
-            tokens.glassBorder.copy(alpha = 0.6f),
+            tokens.hairline.copy(alpha = 0.6f),
+            tokens.glassBorder.copy(alpha = 0.7f),
         ),
     )
     Box(
         modifier = modifier
-            .shadow(14.dp, shape, clip = false, ambientColor = tokens.glassShadow, spotColor = tokens.glassShadow)
-            .border(1.dp, edge, shape)
+            .shadow(16.dp, shape, clip = false, ambientColor = tokens.glassShadow, spotColor = tokens.glassShadow)
+            .border(0.75.dp, edge, shape)
             .background(tokens.glassSurface, shape)
             .clip(shape)
             .padding(contentPadding),

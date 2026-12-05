@@ -425,8 +425,11 @@ class RealDatasetAndMultiDeviceDesktopTest {
             DeviceSpec("iphone-16-393x852", 393, 852, densityScale = 0.85f),
             DeviceSpec("iphone-16-promax-440x956", 440, 956, densityScale = 0.78f),
             DeviceSpec("iphone-16-landscape-852x393", 852, 393),
+            DeviceSpec("huawei-purax-cover-340x340", 340, 340),
+            DeviceSpec("huawei-purax-16x10-572x915", 572, 915, densityScale = 0.78f),
             DeviceSpec("galaxy-zfold-unfolded-673x841", 673, 841, densityScale = 0.85f),
             DeviceSpec("ipad-mini-768x1024", 768, 1024, densityScale = 0.72f),
+            DeviceSpec("huawei-matext-trifold-1092x756", 1092, 756, densityScale = 0.85f),
             DeviceSpec(
                 id = "surface-duo-spanned-1114x720",
                 widthDp = 1114,

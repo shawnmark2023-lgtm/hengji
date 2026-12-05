@@ -75,18 +75,21 @@ class MainActivity : ComponentActivity() {
             val heightPx = view.height
             val cutout = insets.displayCutout
             foldPosture = if (cutout != null && widthPx > 0 && heightPx > 0) {
-                val verticalSeam = cutout.boundingRects.firstOrNull { rect ->
+                val verticalSeams = cutout.boundingRects.filter { rect ->
                     rect.top <= heightPx / 12 &&
                         rect.bottom >= heightPx * 11 / 12 &&
                         rect.left > widthPx / 4 &&
                         rect.right < widthPx * 3 / 4
                 }
-                verticalSeam?.let { seam ->
+                if (verticalSeams.size == 1) {
+                    val seam = verticalSeams.single()
                     WindowFoldPosture(
                         hingeLeft = (seam.left / density).dp,
                         hingeRight = (seam.right / density).dp,
                         isSeparating = true,
                     )
+                } else {
+                    null
                 }
             } else {
                 null

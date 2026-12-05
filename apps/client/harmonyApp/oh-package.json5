@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.0.2",
+  "description": "Hengji local-first finance app for HarmonyOS NEXT (Stage model).",
+  "dependencies": {},
+  "devDependencies": {},
+  "dynamicDependencies": {}
+}

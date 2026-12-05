@@ -1,5 +1,19 @@
 # 测试与构建报告
 
+## 2026-12-05 鸿蒙双轨全栈适配（HarmonyOS NEXT Stage/ArkTS + 华为多形态设备 & 平行视界）验证记录
+
+本轮在保留全部桌面端、Android 与 Apple KMP 基线能力的前提下，完成 **HarmonyOS 5.0+（NEXT）原生 Stage/ArkTS 工程（[apps/client/harmonyApp](../apps/client/harmonyApp/README.md)）** 与 **华为全形态设备（Pura X 方形外屏 / Mate X 双折痕 / Mate XT 三折屏 / HarmonyOS 4.x 平行视界）** 适配并验证：
+
+| 验证维度 | 执行命令 | 实测结果 | 备注与边界 |
+| :--- | :--- | :--- | :--- |
+| 鸿蒙 TS 核心逻辑单测 | `tsc --strict` + `node --test harmony_core.test.js` | **通过：5/5 用例（3 个测试套件），0 失败、0 跳过** | 覆盖 `MoneyCore` 整数单位计算、`hj1_` FNV-1a 指纹、英式符号银行与支付宝/微信 CSV 导入、无损 JSON/CSV 编解码、批量原子回滚与历史锚点洞察 |
+| Kotlin Compose 多端视图与华为折叠屏矩阵 | `X:\gradlew.bat :apps:client:desktopTest` | **通过：85/85 用例，0 失败、0 跳过** | 新增 `huawei-purax-cover-340x340`、`huawei-purax-16x10-572x915`、`huawei-matext-trifold-1092x756` 渲染验收，验证 `50dp` 紧凑底栏与三折展开三栏布局 |
+| Android Host + Debug APK 构建（含 EasyGo） | `X:\gradlew.bat :apps:client:androidApp:assembleDebug :modules:core-data:testAndroidHostTest :apps:client:compileKotlinIosArm64` | **全部通过（core-data 64/64 用例，BUILD SUCCESSFUL）** | 验证 `EasyGoClient`、`easygo.json`、`resizeableActivity`、单/双竖向折痕区分逻辑，并同步确认 `:apps:client:compileKotlinIosArm64` 编译通过 |
+| 静态门禁与就绪检查 | `check_formatting.py`、`check_harmony_readiness.py`、`check_apple_readiness.py`、`check_architecture.py`、`check_release_guards.py`、`check_reproducibility.py`、`check_supply_chain.py`、`validate_finance_app.py --project .` | **全部通过（0 错误、0 警告）** | `formatting`（218 文件）、`reproducibility`（1519 坐标 / 3648 校验产物）、`validate_finance_app`（749 文件，0 error / 0 warning） |
+| 鸿蒙 `.hap` 打包与真机验证 | — | **Windows 宿主机未执行** | 本机无 DevEco Studio / HarmonyOS SDK / 签名 Profile；待搭载 HarmonyOS SDK API 12–14 的环境执行 `hvigorw assembleHap` 与真机 HUKS/万能卡片验证 |
+
+---
+
 ## 2026-12-04 全量真实公开数据集 Baseline 对标调优、Android 16 模拟器全机型实测与桌面 4 静默验收
 
 本轮完成 **4 个真实公开财务数据集全量（5,073 笔）的 Ground-Truth Baseline 核算与对标调优**、**官方 Android 16（API 36）模拟器全机型尺寸（含 iPhone SE/16/Pro Max、iPad mini、折叠屏与 Surface Duo 双屏防铰链遮挡）自适应验收**、**Windows 虚拟桌面 4 进程内静默投放（Win32 COM 校验 `IsWindowOnCurrentVirtualDesktop=false`，零切屏、零抢焦点、零全局快捷键污染）** 以及 **Windows 端 Apple 编译链路实测**：

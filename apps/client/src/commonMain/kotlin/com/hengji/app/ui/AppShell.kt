@@ -136,6 +136,7 @@ fun AdaptiveAppShell(
                 allowPageSwipe = allowPageSwipe,
                 reduceMotion = reduceMotion,
                 containerWidth = maxWidth,
+                containerHeight = maxHeight,
                 content = content,
             )
             effectiveWidth < 1060.dp -> RailShell(
@@ -169,11 +170,17 @@ private fun CompactShell(
     allowPageSwipe: Boolean,
     reduceMotion: Boolean,
     containerWidth: Dp,
+    containerHeight: Dp = 800.dp,
     content: @Composable (AppDestination) -> Unit,
 ) {
     val tokens = HengjiTokens.colors
     val destinations = AppDestination.entries
     val ultraNarrow = containerWidth < 360.dp
+    val compactSquareCover = containerWidth < 480.dp && containerHeight < 440.dp
+    val contentBottomInset = if (compactSquareCover) 64.dp else 96.dp
+    val dockPaddingHorizontal = if (compactSquareCover || ultraNarrow) HengjiSpacing.xs else HengjiSpacing.sm
+    val dockPaddingVertical = if (compactSquareCover) 6.dp else HengjiSpacing.sm
+    val dockBottomClearance = if (compactSquareCover) 66.dp else 92.dp
     val pagerState = rememberPagerState(
         initialPage = destinations.indexOf(destination).coerceAtLeast(0),
         pageCount = { destinations.size },
@@ -219,7 +226,7 @@ private fun CompactShell(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .padding(bottom = 96.dp)
+                        .padding(bottom = contentBottomInset)
                         .semantics { this.paneTitle = if (page == destination) paneTitle else page.label },
                 ) {
                     content(page)
@@ -229,7 +236,7 @@ private fun CompactShell(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(bottom = 96.dp)
+                    .padding(bottom = contentBottomInset)
                     .semantics { this.paneTitle = paneTitle },
             ) {
                 content(destination)
@@ -241,11 +248,14 @@ private fun CompactShell(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (ultraNarrow) HengjiSpacing.xs else HengjiSpacing.sm,
-                    vertical = HengjiSpacing.sm,
+                    horizontal = dockPaddingHorizontal,
+                    vertical = dockPaddingVertical,
                 ),
-            shape = RoundedCornerShape(28.dp),
-            contentPadding = PaddingValues(horizontal = if (ultraNarrow) 4.dp else 6.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(if (compactSquareCover) 22.dp else 28.dp),
+            contentPadding = PaddingValues(
+                horizontal = if (ultraNarrow || compactSquareCover) 4.dp else 6.dp,
+                vertical = if (compactSquareCover) 4.dp else 6.dp,
+            ),
         ) {
             Row(Modifier.fillMaxWidth()) {
                 destinations.forEach { item ->
@@ -253,7 +263,8 @@ private fun CompactShell(
                         item = item,
                         selected = item == destination,
                         reduceMotion = reduceMotion,
-                        ultraNarrow = ultraNarrow,
+                        ultraNarrow = ultraNarrow || compactSquareCover,
+                        compactHeight = compactSquareCover,
                         onClick = { onDestinationChange(item) },
                         modifier = Modifier.weight(1f),
                     )
@@ -265,21 +276,31 @@ private fun CompactShell(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(
-                    end = if (ultraNarrow) HengjiSpacing.md else HengjiSpacing.lg,
-                    bottom = 92.dp,
+                    end = if (ultraNarrow || compactSquareCover) HengjiSpacing.sm else HengjiSpacing.lg,
+                    bottom = dockBottomClearance,
                 ),
         ) {
             FloatingActionButton(
                 onClick = onAddTransaction,
                 modifier = Modifier
-                    .size(if (ultraNarrow) 50.dp else 54.dp)
+                    .size(
+                        when {
+                            compactSquareCover -> 44.dp
+                            ultraNarrow -> 50.dp
+                            else -> 54.dp
+                        },
+                    )
                     .semantics { contentDescription = "记一笔" },
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(if (compactSquareCover) 14.dp else 18.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null)
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = null,
+                    modifier = if (compactSquareCover) Modifier.size(20.dp) else Modifier,
+                )
             }
         }
     }
@@ -291,6 +312,7 @@ private fun CompactDockItem(
     selected: Boolean,
     reduceMotion: Boolean,
     ultraNarrow: Boolean,
+    compactHeight: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -308,12 +330,18 @@ private fun CompactDockItem(
 
     Column(
         modifier = modifier
-            .heightIn(min = if (ultraNarrow) 52.dp else 56.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .heightIn(
+                min = when {
+                    compactHeight -> 42.dp
+                    ultraNarrow -> 52.dp
+                    else -> 56.dp
+                },
+            )
+            .clip(RoundedCornerShape(if (compactHeight) 16.dp else 20.dp))
             .background(pillColor)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 2.dp, vertical = 6.dp),
+            .padding(horizontal = 2.dp, vertical = if (compactHeight) 4.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

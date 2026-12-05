@@ -328,7 +328,7 @@ class ProtectedLedgerRepository private constructor(
                 val nextRevision = checkedNextRevision(current.revision)
                 current.copy(
                     revision = nextRevision,
-                    transactions = current.transactions.filterNot { it.id.value in removedIds },
+                    transactions = current.transactions.filterNot { it.id.value in removedIdSet },
                     importBatches = current.importBatches.map {
                         if (it.batchId == batchId) {
                             it.copy(

@@ -6,6 +6,7 @@ object LedgerCsvExporter {
         "id",
         "kind",
         "minorUnits",
+        "amountDisplay",
         "currency",
         "bookedOn",
         "categoryId",
@@ -25,6 +26,7 @@ object LedgerCsvExporter {
                     transaction.id.value,
                     transaction.kind.name,
                     transaction.amount.minorUnits.toString(),
+                    formatDisplayDecimal(transaction.amount.minorUnits),
                     transaction.amount.currency.value,
                     transaction.bookedOn.toString(),
                     transaction.categoryId.value,
@@ -37,6 +39,14 @@ object LedgerCsvExporter {
                 ).joinToString(",", transform = ::safeCell),
             )
         }
+    }
+
+    private fun formatDisplayDecimal(minorUnits: Long): String {
+        val negative = minorUnits < 0
+        val absolute = if (negative) -minorUnits else minorUnits
+        val whole = absolute / 100
+        val cents = (absolute % 100).toString().padStart(2, '0')
+        return if (negative) "-$whole.$cents" else "$whole.$cents"
     }
 
     private fun safeCell(raw: String): String {

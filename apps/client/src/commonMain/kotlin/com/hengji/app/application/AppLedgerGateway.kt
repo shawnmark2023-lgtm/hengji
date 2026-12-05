@@ -13,6 +13,7 @@ import com.hengji.data.PersistentLedgerRepository
 import com.hengji.data.RollbackImportBatchResult
 import com.hengji.data.UpsertTransactionResult
 import com.hengji.domain.Asset
+import com.hengji.domain.MaintenanceCost
 import com.hengji.domain.MarketQuote
 import com.hengji.domain.Transaction
 import com.hengji.domain.TransactionId
@@ -27,6 +28,7 @@ interface AppLedgerGateway {
     suspend fun restoreTransaction(id: TransactionId, expectedDeletedAtEpochMillis: Long): Boolean
     suspend fun upsertAsset(asset: Asset)
     suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction? = null)
+    suspend fun addMaintenanceCost(cost: MaintenanceCost)
     suspend fun addUsageEvent(event: UsageEvent)
     suspend fun addMarketQuote(quote: MarketQuote)
     suspend fun saveInsightPreferences(preferences: InsightPreferenceRecord)
@@ -53,6 +55,7 @@ class PreviewLedgerGateway(
     override suspend fun upsertAsset(asset: Asset) = repository.upsertAsset(asset)
     override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) =
         repository.upsertAssetWithOptionalTransaction(asset, purchaseTransaction)
+    override suspend fun addMaintenanceCost(cost: MaintenanceCost) = repository.addMaintenanceCost(cost)
     override suspend fun addUsageEvent(event: UsageEvent) = repository.addUsageEvent(event)
     override suspend fun addMarketQuote(quote: MarketQuote) = repository.addMarketQuote(quote)
     override suspend fun saveInsightPreferences(preferences: InsightPreferenceRecord) =
@@ -147,6 +150,7 @@ class PersistentAppLedgerGateway(
     override suspend fun upsertAsset(asset: Asset) = repository.upsertAsset(asset)
     override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) =
         repository.upsertAssetWithOptionalTransaction(asset, purchaseTransaction)
+    override suspend fun addMaintenanceCost(cost: MaintenanceCost) = repository.addMaintenanceCost(cost)
     override suspend fun addUsageEvent(event: UsageEvent) = repository.addUsageEvent(event)
     override suspend fun addMarketQuote(quote: MarketQuote) = repository.addMarketQuote(quote)
     override suspend fun saveInsightPreferences(preferences: InsightPreferenceRecord) =

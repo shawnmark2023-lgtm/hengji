@@ -10,6 +10,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -50,8 +51,13 @@ fun main() {
         var quickEntryShortcutStatus by remember {
             mutableStateOf("应用内快捷记账：Ctrl+Shift+N。")
         }
-        DisposableEffect(Unit) {
-            val hotkey = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+        val targetVirtualDesktop = remember { WindowsVirtualDesktop.requestedDesktopIndex() }
+        var allowWindowFocus by remember { mutableStateOf(targetVirtualDesktop == null) }
+        DisposableEffect(targetVirtualDesktop) {
+            val hotkey = if (
+                targetVirtualDesktop == null &&
+                System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+            ) {
                 WindowsGlobalQuickEntryHotkey(
                     onTriggered = { quickEntrySequence += 1 },
                     onStatus = { quickEntryShortcutStatus = it },
@@ -64,7 +70,11 @@ fun main() {
         val windowState = rememberWindowState(
             width = 1280.dp,
             height = 820.dp,
-            position = WindowPosition.PlatformDefault,
+            position = if (targetVirtualDesktop != null) {
+                WindowPosition((-32000).dp, (-32000).dp)
+            } else {
+                WindowPosition.PlatformDefault
+            },
         )
         val personalInsightModelProvider = remember {
             BuiltInPersonalInsightModelProvider {
@@ -78,6 +88,7 @@ fun main() {
         Window(
             onCloseRequest = ::exitApplication,
             state = windowState,
+            focusable = allowWindowFocus,
             icon = painterResource(Res.drawable.ic_hengji_mark),
             title = "恒迹 HENGJI",
             onPreviewKeyEvent = { event ->
@@ -94,6 +105,60 @@ fun main() {
                 }
             },
         ) {
+            LaunchedEffect(targetVirtualDesktop) {
+                if (targetVirtualDesktop != null) {
+                    var verifiedPlacement: VirtualDesktopPlacementResult? = null
+                    for (attempt in 1..20) {
+                        kotlinx.coroutines.delay(120)
+                        val attemptResult = WindowsVirtualDesktop.placeOwnedWindowOnDesktop(
+                            component = window,
+                            windowHandle = window.windowHandle,
+                            oneBasedIndex = targetVirtualDesktop,
+                        )
+                        if (attemptResult?.moved == true) {
+                            verifiedPlacement = attemptResult
+                            break
+                        }
+                    }
+                    if (verifiedPlacement != null) {
+                        window.setLocationRelativeTo(null)
+                        allowWindowFocus = true
+                        runCatching {
+                            val activeCount = opening.getOrNull()?.repository?.snapshot()?.transactions?.size ?: -1
+                            val aiHeadline = opening.getOrNull()
+                                ?.repository
+                                ?.snapshot()
+                                ?.insightPreferences
+                                ?.personalAnalysisHistory
+                                ?.lastOrNull()
+                                ?.headline
+                                .orEmpty()
+                            val receipt = File(desktopDataDirectory(), "virtual-desktop-receipt.json")
+                            receipt.parentFile?.mkdirs()
+                            receipt.writeText(
+                                buildString {
+                                    appendLine("{")
+                                    appendLine("  \"requestedDesktop\": $targetVirtualDesktop,")
+                                    appendLine("  \"moved\": ${verifiedPlacement.moved},")
+                                    appendLine("  \"onCurrentDesktop\": ${verifiedPlacement.onCurrentDesktop},")
+                                    appendLine("  \"targetDesktopGuid\": \"${verifiedPlacement.targetDesktopGuid}\",")
+                                    appendLine("  \"assignedDesktopGuid\": \"${verifiedPlacement.assignedDesktopGuid}\",")
+                                    appendLine("  \"windowX\": ${window.x},")
+                                    appendLine("  \"windowY\": ${window.y},")
+                                    appendLine("  \"windowWidth\": ${window.width},")
+                                    appendLine("  \"windowHeight\": ${window.height},")
+                                    appendLine("  \"activeTransactionCount\": $activeCount,")
+                                    appendLine("  \"latestAiHeadline\": \"${aiHeadline.replace("\"", "\\\"")}\"")
+                                    appendLine("}")
+                                },
+                                Charsets.UTF_8,
+                            )
+                        }
+                    } else {
+                        exitApplication()
+                    }
+                }
+            }
             opening.fold(
                 onSuccess = { opened ->
                     HengjiApp(

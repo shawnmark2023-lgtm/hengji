@@ -57,24 +57,43 @@ class BuiltInPersonalInsightModelProvider(
         private val tokenizer = Tokenizer(model)
 
         fun generate(context: PersonalInsightModelContext): PersonalInsightModelAnswer {
-            val prompt = BuiltInInsightPrompt.render(context)
+            val firstPassRaw = generateRaw(
+                prompt = BuiltInInsightPrompt.render(context, strictRetry = false),
+                maxNewTokens = MAX_NEW_TOKENS,
+            )
+            val firstAttempt = runCatching { BuiltInInsightAnswerParser.parse(firstPassRaw, context) }
+            if (firstAttempt.isSuccess) return firstAttempt.getOrThrow()
+
+            val retryRaw = generateRaw(
+                prompt = BuiltInInsightPrompt.render(context, strictRetry = true),
+                maxNewTokens = RETRY_MAX_NEW_TOKENS,
+            )
+            return BuiltInInsightAnswerParser.parse(retryRaw, context)
+        }
+
+        private fun generateRaw(prompt: String, maxNewTokens: Int): String {
             val inputTokens = tokenizer.encode(prompt).use { it.getSequence(0) }
-            val generated = buildString {
+            val startedAtMillis = System.currentTimeMillis()
+            return buildString {
                 tokenizer.createStream().use { stream ->
                     GeneratorParams(model).use { parameters ->
-                        parameters.setSearchOption("max_length", (inputTokens.size + MAX_NEW_TOKENS).toDouble())
+                        parameters.setSearchOption("max_length", (inputTokens.size + maxNewTokens).toDouble())
                         parameters.setSearchOption("do_sample", false)
                         Generator(model, parameters).use { generator ->
                             generator.appendTokens(inputTokens)
                             while (!generator.isDone) {
+                                if (System.currentTimeMillis() - startedAtMillis > MAX_GENERATION_MILLIS) {
+                                    error("Built-in model generation exceeded timeout")
+                                }
                                 generator.generateNextToken()
-                                append(stream.decode(generator.getLastTokenInSequence(0)))
+                                if (!generator.isDone) {
+                                    append(stream.decode(generator.getLastTokenInSequence(0)))
+                                }
                             }
                         }
                     }
                 }
             }
-            return BuiltInInsightAnswerParser.parse(generated, context)
         }
 
         override fun close() {
@@ -85,6 +104,8 @@ class BuiltInPersonalInsightModelProvider(
 
     private companion object {
         const val MAX_NEW_TOKENS = 180
+        const val RETRY_MAX_NEW_TOKENS = 140
+        const val MAX_GENERATION_MILLIS = 30_000L
     }
 }
 
@@ -130,18 +151,31 @@ object BuiltInAiModelManifest {
     }
 }
 
-private object BuiltInInsightPrompt {
-    fun render(context: PersonalInsightModelContext): String = buildString {
+internal object BuiltInInsightPrompt {
+    fun render(
+        context: PersonalInsightModelContext,
+        strictRetry: Boolean = false,
+    ): String = buildString {
         append("<|im_start|>system\n")
         append("你是恒迹内置的本机消费分析助手。数据不会离开设备。")
         append("只分析给出的事实，不猜测身份、收入或动机，不提供投资、借贷、税务建议。")
-        append("从候选中选最值得用户现在关注的一项。标题、解释、下一步都不要写数字，数字由界面展示。")
-        append("严格只输出五行：候选、标题、解释、依据、下一步。<|im_end|>\n")
+        append("从候选中选最值得用户现在关注的一项。标题、解释、下一步只能使用纯中文，绝对不要出现任何阿拉伯数字或符号列表，数值由界面展示。")
+        if (strictRetry) {
+            append("上次输出含有阿拉伯数字或缺少字段。这次必须严格只输出四行（候选、标题、解释、下一步），除第一行 candidate 编号外，标题、解释、下一步中严禁出现任何阿拉伯数字（请用“多笔”“近期”“两笔”等中文词代替），不要Markdown加粗或列表。")
+        } else {
+            append("严格只输出四行：候选、标题、解释、下一步。")
+        }
+        append("<|im_end|>\n")
         append("<|im_start|>user\n")
-        append("消费记录：${context.exactExpenseCount}笔，覆盖${context.exactHistoryDays}天、")
-        append("${context.observedExpenseMonthCount}个自然月；学习阶段=${context.learningStage}。\n")
+        append("记录概况：")
+        append(historyDepthLabel(context))
+        append("；学习阶段=")
+        append(stageLabel(context.learningStage))
+        append("。\n")
         if (context.preferredInsightTypes.isNotEmpty()) {
-            append("用户反馈更关注：${context.preferredInsightTypes.joinToString()}。\n")
+            append("用户反馈更关注：")
+            append(context.preferredInsightTypes.joinToString("、") { typeLabel(it) })
+            append("。\n")
         }
         if (context.priorAnalysisSummaries.isNotEmpty()) {
             append("过去分析（避免机械重复）：")
@@ -149,8 +183,11 @@ private object BuiltInInsightPrompt {
             append("\n")
         }
         context.candidates.forEach { candidate -> appendCandidate(candidate) }
-        append("输出格式：\n候选:candidate-1\n标题:不超过二十个汉字\n解释:一句自然中文\n")
-        append("依据:只能填所选候选已有的依据代码，用英文逗号分隔\n下一步:一个容易执行的动作")
+        append("请严格按下面四行格式回答，标题、解释、下一步均不得包含任何阿拉伯数字：\n")
+        append("候选:candidate-1\n")
+        append("标题:简短纯中文重点标题\n")
+        append("解释:一句纯中文说明原因，用中文词代替数字\n")
+        append("下一步:一个容易执行的纯中文动作")
         append("<|im_end|>\n<|im_start|>assistant\n")
     }
 
@@ -159,13 +196,56 @@ private object BuiltInInsightPrompt {
         append(" 类型=")
         append(typeLabel(candidate.insightType))
         append(" 可信度=")
-        append(candidate.confidenceBasisPoints)
-        append(" 依据=")
-        append(candidate.exactEvidence.joinToString(";") { evidence ->
-            val value = evidence.numericValue?.toString() ?: evidence.textValue.orEmpty()
-            "${evidence.code}:${evidence.kind}:$value"
-        })
+        append(confidenceLevel(candidate.confidenceBasisPoints))
+        append(" 影响=")
+        append(impactLabel(candidate.impactBand))
+        append(" 事实要点=")
+        append(candidate.evidenceCodes.map(::evidenceSemanticLabel).distinct().joinToString("；"))
         append("\n")
+    }
+
+    private fun historyDepthLabel(context: PersonalInsightModelContext): String = when {
+        context.exactHistoryDays >= 90 -> "已累积三个月以上消费记录"
+        context.exactHistoryDays > 0 -> "正在累积近期消费记录"
+        else -> "少量起步记录"
+    }
+
+    private fun stageLabel(stage: String): String = when (stage.lowercase()) {
+        "established" -> "长期稳定"
+        "personalized" -> "逐步个性"
+        "learning" -> "开始了解"
+        else -> "刚起步"
+    }
+
+    private fun confidenceLevel(basisPoints: Int): String = when {
+        basisPoints >= 8_000 -> "高"
+        basisPoints >= 6_000 -> "较高"
+        else -> "一般"
+    }
+
+    private fun impactLabel(impactBand: String): String = when (impactBand.lowercase()) {
+        "very-high" -> "显著"
+        "high" -> "高"
+        "medium" -> "中"
+        "low" -> "低"
+        else -> "供参考"
+    }
+
+    private fun evidenceSemanticLabel(code: String): String = when (code) {
+        "category.share", "category_share_basis_points" -> "某一类消费占总支出的比重较突出"
+        "category.net_spend" -> "该分类净支出累计较高"
+        "budget.pace" -> "本月花销速度明显快于时间进度"
+        "budget.projected" -> "按目前节奏看本月可能超出预算上限"
+        "budget.limit" -> "已设定月预算参考上限"
+        "spending.change", "spending.delta", "spending.previous" -> "近期净支出较上期有所上涨"
+        "merchant.share", "merchant.net_spend", "merchant.transactions" -> "多笔支出集中在同一常见商家"
+        "expense.multiple", "expense.amount", "expense.median" -> "出现显著高于日常水平的单笔消费"
+        "duplicate.count", "duplicate.amount" -> "短时间内记录了金额与商家相同的相邻扣款"
+        "subscription.payment_count", "subscription.interval", "subscription.typical_amount" -> "发现周期与金额都较稳定的连续扣款"
+        "asset.owned_days", "asset.uses_per_30_days", "asset.usage" -> "物品持有期间的使用频率偏低"
+        "asset.net_cost", "asset.net_daily_cost" -> "分摊到每次使用的持有成本值得留意"
+        "asset.residual_value", "asset.market_median", "asset.sale_target" -> "闲置物品仍保留可参考的二手残值"
+        else -> "存在经账本核验的消费变化"
     }
 
     private fun typeLabel(type: String): String = when (type) {
@@ -183,33 +263,73 @@ private object BuiltInInsightPrompt {
     }
 }
 
-private object BuiltInInsightAnswerParser {
+internal object BuiltInInsightAnswerParser {
+    private val CANDIDATE_KEY_PATTERN = Regex("""candidate-\d+""")
+    private val CANDIDATE_NUMBER_PATTERN = Regex("""^(\d+)(?:\D|$)""")
+    private val LINE_CANDIDATE_PATTERN = Regex("""^(?:候选|候选项|选择|推荐)\s*[-:：#第]?\s*(\d+)(?:\D|$)""")
+    private val LEADING_BULLET_PATTERN = Regex("""^(?:[-*•]+|\d+[.)、])\s*""")
+
     fun parse(raw: String, context: PersonalInsightModelContext): PersonalInsightModelAnswer {
-        val fields = raw
-            .lineSequence()
+        val cleanedLines = raw.lineSequence()
             .map(String::trim)
             .filter(String::isNotEmpty)
-            .mapNotNull { line ->
-                val separator = listOf(line.indexOf(':'), line.indexOf('：')).filter { it >= 0 }.minOrNull()
-                    ?: return@mapNotNull null
-                line.substring(0, separator).trim() to line.substring(separator + 1).trim()
+            .map(::cleanFormatting)
+            .toList()
+        val fields = linkedMapOf<String, String>()
+        cleanedLines.forEach { cleanedLine ->
+            val separator = listOf(cleanedLine.indexOf(':'), cleanedLine.indexOf('：'))
+                .filter { it >= 0 }
+                .minOrNull()
+                ?: return@forEach
+            val key = cleanedLine.substring(0, separator).trim()
+            val value = cleanedLine.substring(separator + 1).trim()
+            if (key.isNotEmpty() && value.isNotEmpty()) {
+                fields.putIfAbsent(key, value)
             }
-            .toMap()
-        val candidateKey = fields["候选"] ?: error("Built-in model omitted candidate")
+        }
+        val candidateKey = fields.firstValue("候选", "候选项", "选择", "推荐")
+            ?.let(::extractCandidateKeyFromValue)
+            ?: cleanedLines.firstNotNullOfOrNull(::extractCandidateKeyFromLine)
+            ?: error("Built-in model omitted candidate")
         val candidate = context.candidates.firstOrNull { it.candidateKey == candidateKey }
             ?: error("Built-in model selected an unknown candidate")
-        val headline = fields.getValue("标题").requireNaturalLanguage("标题", 80)
-        val summary = fields.getValue("解释").requireNaturalLanguage("解释", 500)
-        val action = fields.getValue("下一步").requireNaturalLanguage("下一步", 80)
-        fields.getValue("依据")
+        val headline = (fields.firstValue("标题")
+            ?: error("Built-in model omitted headline"))
+            .requireNaturalLanguage("标题", 80)
+        val summary = (fields.firstValue("解释", "说明", "摘要", "分析")
+            ?: error("Built-in model omitted summary"))
+            .requireNaturalLanguage("解释", 500)
+        val action = (fields.firstValue("下一步", "建议", "行动", "操作")
+            ?: error("Built-in model omitted action"))
+            .requireNaturalLanguage("下一步", 80)
         // Evidence is application-owned. Once the model selects a verified candidate, use that
         // candidate's complete whitelist rather than interpreting free-form model punctuation.
         val evidenceCodes = candidate.evidenceCodes
         return PersonalInsightModelAnswer(candidateKey, headline, summary, evidenceCodes, action)
     }
 
-    private fun String.requireNaturalLanguage(label: String, limit: Int): String = trim().also { value ->
-        require(value.length in 1..limit) { "$label length is invalid" }
-        require(value.none(Char::isDigit)) { "$label must leave numeric claims to verified UI evidence" }
-    }
+    private fun cleanFormatting(rawLine: String): String = rawLine
+        .replace(LEADING_BULLET_PATTERN, "")
+        .replace("**", "")
+        .replace("__", "")
+        .replace("`", "")
+        .trim()
+
+    private fun extractCandidateKeyFromValue(rawValue: String): String? =
+        CANDIDATE_KEY_PATTERN.find(rawValue)?.value
+            ?: CANDIDATE_NUMBER_PATTERN.find(rawValue.trim())?.groupValues?.get(1)?.let { "candidate-$it" }
+
+    private fun extractCandidateKeyFromLine(line: String): String? =
+        CANDIDATE_KEY_PATTERN.find(line)?.value
+            ?: LINE_CANDIDATE_PATTERN.find(line)?.groupValues?.get(1)?.let { "candidate-$it" }
+
+    private fun Map<String, String>.firstValue(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key -> this[key] }
+
+    private fun String.requireNaturalLanguage(label: String, limit: Int): String =
+        trim(' ', '"', '\'', '“', '”', '「', '」').also { value ->
+            require(value.length in 1..limit) { "$label length is invalid" }
+            require(value.none(Char::isDigit)) { "$label must leave numeric claims to verified UI evidence" }
+            require(value.any { it.code in 0x4E00..0x9FFF }) { "$label must contain Chinese explanation" }
+        }
 }

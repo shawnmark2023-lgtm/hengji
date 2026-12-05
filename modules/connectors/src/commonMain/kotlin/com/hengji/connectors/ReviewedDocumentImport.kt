@@ -92,7 +92,7 @@ class ReviewedDocumentTextParser {
             USD.containsMatchIn(normalized) -> "USD"
             else -> "CNY"
         }
-        val category = category(normalized)
+        val category = ReviewedDocumentCategorizer.categorize(normalized)
 
         return ReviewedDocumentParseResult.Candidate(
             ReviewedDocumentCandidate(
@@ -146,26 +146,8 @@ class ReviewedDocumentTextParser {
             }
     }
 
-    private fun category(text: String): String = when {
-        DINING.containsMatchIn(text) -> "餐饮"
-        TRANSPORT.containsMatchIn(text) -> "交通"
-        DIGITAL.containsMatchIn(text) -> "数码"
-        HOME.containsMatchIn(text) -> "居家"
-        else -> "其他"
-    }
-
-    private fun decimalToMinor(raw: String): Long? {
-        val clean = raw.replace(",", "")
-        val parts = clean.split('.')
-        if (parts.size > 2 || parts[0].length > 16) return null
-        val whole = parts[0].toLongOrNull() ?: return null
-        val fraction = when (val value = parts.getOrNull(1).orEmpty()) {
-            "" -> 0
-            else -> value.padEnd(2, '0').take(2).toIntOrNull() ?: return null
-        }
-        if (whole > (Long.MAX_VALUE - fraction) / 100) return null
-        return whole * 100 + fraction
-    }
+    private fun decimalToMinor(raw: String): Long? =
+        ReviewedDocumentAmountCodec.decimalToMinor(raw)
 
     private companion object {
         val AMOUNT = Regex("""(?i)(?:金额|消费|支付|支出|合计|total|amount|¥|￥|CNY|RMB|\$|USD)\s*[:：]?\s*(?:¥|￥|CNY|RMB|\$|USD)?\s*([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)""")
@@ -174,10 +156,6 @@ class ReviewedDocumentTextParser {
         val USD = Regex("""(?i)(?:\$|USD|美元)""")
         val MERCHANT = Regex("""(?:商户|商家|收款方|merchant)\s*[:：]\s*([^\r\n]{2,80})""", RegexOption.IGNORE_CASE)
         val FINANCIAL_KEYWORDS = Regex("""(?i)(?:消费|支付|扣款|交易|账单|支出|退款|入账|银行|信用卡|amount|paid|purchase)""")
-        val DINING = Regex("""(?:餐|咖啡|奶茶|外卖|饭店|restaurant|coffee)""", RegexOption.IGNORE_CASE)
-        val TRANSPORT = Regex("""(?:地铁|公交|打车|加油|停车|滴滴|taxi|metro)""", RegexOption.IGNORE_CASE)
-        val DIGITAL = Regex("""(?:手机|电脑|数码|软件|会员|digital|software)""", RegexOption.IGNORE_CASE)
-        val HOME = Regex("""(?:家居|日用|超市|水电|物业|home|grocery)""", RegexOption.IGNORE_CASE)
     }
 }
 
@@ -193,7 +171,7 @@ data class ReviewedDocumentBatchCandidate(
         require(merchant.length in 2..80)
         require(amountMinor > 0)
         require(currency in setOf("CNY", "USD"))
-        require(categoryHint in setOf("餐饮", "交通", "居家", "数码", "其他"))
+        require(categoryHint in setOf("餐饮", "交通", "居家", "数码", "服饰", "医疗", "娱乐", "学习", "其他"))
         require(direction in setOf("expense", "income", "refund"))
     }
 }
@@ -253,7 +231,6 @@ class ReviewedDocumentBatchParser {
                 skipped++
                 continue
             }
-            val nearby = nearbyLines(lines, index)
             val date = activeDate
                 ?: lines.subList(index + 1, (index + 4).coerceAtMost(lines.size))
                     .firstNotNullOfOrNull { parseDate(it, asOf) }
@@ -263,7 +240,6 @@ class ReviewedDocumentBatchParser {
                 skipped++
                 continue
             }
-            val context = nearby.joinToString(" ")
             val rowContext = lines.subList(
                 (index - 1).coerceAtLeast(0),
                 (index + 2).coerceAtMost(lines.size),
@@ -273,10 +249,11 @@ class ReviewedDocumentBatchParser {
                 amountMinor = amount.minorUnits,
                 bookedOn = date,
                 currency = if (USD.containsMatchIn(line)) "USD" else "CNY",
-                categoryHint = category(merchant).takeUnless { it == "其他" } ?: category(context),
+                categoryHint = ReviewedDocumentCategorizer.categorize(merchant).takeUnless { it == "其他" }
+                    ?: ReviewedDocumentCategorizer.categorize(line),
                 direction = when {
                     REFUND.containsMatchIn(rowContext) -> "refund"
-                    INCOME.containsMatchIn(rowContext) -> "income"
+                    amount.hasExplicitPlus || INCOME.containsMatchIn(rowContext) -> "income"
                     else -> "expense"
                 },
             )
@@ -300,9 +277,6 @@ class ReviewedDocumentBatchParser {
             ReviewedDocumentBatch(sourceKind, candidates, skipped),
         )
     }
-
-    private fun nearbyLines(lines: List<String>, index: Int): List<String> =
-        lines.subList((index - 4).coerceAtLeast(0), (index + 4).coerceAtMost(lines.size))
 
     private fun merchant(lines: List<String>, amountIndex: Int, amountStart: Int): String? {
         val explicitIndexes = listOf(amountIndex) +
@@ -338,6 +312,9 @@ class ReviewedDocumentBatchParser {
         if (YESTERDAY.containsMatchIn(raw)) {
             return LocalDate.fromEpochDays(asOf.toEpochDays() - 1)
         }
+        if (DAY_BEFORE_YESTERDAY.containsMatchIn(raw)) {
+            return LocalDate.fromEpochDays(asOf.toEpochDays() - 2)
+        }
         FULL_DATE.find(raw)?.let { match ->
             return runCatching {
                 LocalDate(
@@ -362,30 +339,13 @@ class ReviewedDocumentBatchParser {
         val match = LABELED_AMOUNT.find(line)
             ?: SYMBOL_AMOUNT.find(line)
             ?: TRAILING_YUAN_AMOUNT.find(line)
-            ?: NEGATIVE_AMOUNT.find(line)
+            ?: SIGNED_AMOUNT.find(line)
             ?: return null
         val raw = match.groupValues.last { it.isNotBlank() }
-        val minor = decimalToMinor(raw) ?: return null
+        val minor = ReviewedDocumentAmountCodec.decimalToMinor(raw) ?: return null
         if (minor <= 0) return null
-        return AmountHit(minor, match.range.first)
-    }
-
-    private fun decimalToMinor(raw: String): Long? {
-        val clean = raw.replace(",", "")
-        val parts = clean.split('.')
-        if (parts.size > 2 || parts[0].length > 16) return null
-        val whole = parts[0].toLongOrNull() ?: return null
-        val fraction = parts.getOrNull(1).orEmpty().padEnd(2, '0').take(2).toIntOrNull() ?: 0
-        if (whole > (Long.MAX_VALUE - fraction) / 100) return null
-        return whole * 100 + fraction
-    }
-
-    private fun category(text: String): String = when {
-        DINING.containsMatchIn(text) -> "餐饮"
-        TRANSPORT.containsMatchIn(text) -> "交通"
-        DIGITAL.containsMatchIn(text) -> "数码"
-        HOME.containsMatchIn(text) -> "居家"
-        else -> "其他"
+        val hasExplicitPlus = match.value.contains('+')
+        return AmountHit(minor, match.range.first, hasExplicitPlus)
     }
 
     private fun String.cleanMerchant(): String? =
@@ -397,7 +357,11 @@ class ReviewedDocumentBatchParser {
             .take(80)
             .takeIf { value -> value.length >= 2 && value.any(Char::isLetterOrDigit) }
 
-    private data class AmountHit(val minorUnits: Long, val matchStart: Int)
+    private data class AmountHit(
+        val minorUnits: Long,
+        val matchStart: Int,
+        val hasExplicitPlus: Boolean = false,
+    )
 
     private companion object {
         const val MAX_OCR_LINES = 5_000
@@ -407,20 +371,79 @@ class ReviewedDocumentBatchParser {
         val MONTH_DAY = Regex("""(?<![0-9])(?:周[一二三四五六日天]\s*)?(0?[1-9]|1[0-2])[-/.月](0?[1-9]|[12][0-9]|3[01])日?(?![0-9])""")
         val TODAY = Regex("""(?:^|\s)今天(?:\s|$)""")
         val YESTERDAY = Regex("""(?:^|\s)昨天(?:\s|$)""")
+        val DAY_BEFORE_YESTERDAY = Regex("""(?:^|\s)前天(?:\s|$)""")
         val LABELED_AMOUNT = Regex("""(?i)(?:金额|消费|支付|支出|收入|退款|合计|total|amount|paid)\s*[:：]?\s*(?:[-−+]\s*)?(?:¥|￥|CNY|RMB|\$|USD)?\s*([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)(?![0-9.,])""")
         val SYMBOL_AMOUNT = Regex("""(?i)(?:[-−+]\s*)?(?:¥|￥|CNY|RMB|\$|USD)\s*(?:[-−+]\s*)?([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)(?![0-9.,])""")
-        val TRAILING_YUAN_AMOUNT = Regex("""(?<![0-9])([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)\s*元""")
-        val NEGATIVE_AMOUNT = Regex("""(?:^|\s)[-−]\s*([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)(?:\s|$)""")
+        val TRAILING_YUAN_AMOUNT = Regex("""(?<![0-9.])(?:\+\s*)?([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)\s*元""")
+        val SIGNED_AMOUNT = Regex("""(?:^|\s)[-−+]\s*([0-9]{1,16}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)(?:\s|$)""")
         val USD = Regex("""(?i)(?:\$|USD|美元)""")
         val EXPLICIT_MERCHANT = Regex("""(?:商户|商家|收款方|交易对方|商品|merchant)\s*[:：]\s*([^\r\n]{2,80}?)(?=\s+(?:金额|消费|支付|支出|收入|退款|合计|total|amount|paid|¥|￥|CNY|RMB|\$|USD)|$)""", RegexOption.IGNORE_CASE)
         val SUMMARY_LINE = Regex("""(?i)(?:本月|本周|今日)?(?:总计|合计|支出合计|收入合计|月账单|total)""")
         val GENERIC_LINE = Regex("""(?i)(?:支付成功|交易成功|已完成|付款成功|消费|支付|支出|收入|退款|账单|全部|筛选|搜索|交易记录|收支明细|订单详情|查看详情|amount|paid|purchase)""")
         val REFUND = Regex("""(?:退款|退回|已退|refund)""", RegexOption.IGNORE_CASE)
         val INCOME = Regex("""(?:收入|收款|入账|转入|income)""", RegexOption.IGNORE_CASE)
-        val DINING = Regex("""(?:餐|咖啡|奶茶|外卖|饭店|restaurant|coffee)""", RegexOption.IGNORE_CASE)
-        val TRANSPORT = Regex("""(?:地铁|公交|打车|加油|停车|滴滴|taxi|metro)""", RegexOption.IGNORE_CASE)
-        val DIGITAL = Regex("""(?:手机|电脑|数码|软件|会员|digital|software)""", RegexOption.IGNORE_CASE)
-        val HOME = Regex("""(?:家居|日用|超市|水电|物业|home|grocery)""", RegexOption.IGNORE_CASE)
+    }
+}
+
+private object ReviewedDocumentAmountCodec {
+    fun decimalToMinor(raw: String): Long? {
+        val clean = raw.replace(",", "")
+        val parts = clean.split('.')
+        if (parts.size > 2 || parts[0].length > 16) return null
+        val whole = parts[0].toLongOrNull() ?: return null
+        val fraction = when (val value = parts.getOrNull(1).orEmpty()) {
+            "" -> 0
+            else -> value.padEnd(2, '0').take(2).toIntOrNull() ?: return null
+        }
+        if (whole > (Long.MAX_VALUE - fraction) / 100) return null
+        return whole * 100 + fraction
+    }
+}
+
+private object ReviewedDocumentCategorizer {
+    private val DINING = Regex(
+        """(?:餐|咖啡|奶茶|外卖|饭店|早餐|午餐|晚餐|夜宵|烘焙|面包|火锅|烧烤|茶饮|美团|饿了么|瑞幸|星巴克|霸王茶姬|喜茶|蜜雪|麦当劳|肯德基|海底捞|盒马|叮咚|山姆|食堂|restaurant|coffee|cafe|bakery)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TRANSPORT = Regex(
+        """(?:地铁|公交|打车|加油|停车|滴滴|出行|高德|曹操|哈啰|青桔|高铁|火车|动车|铁路|12306|机票|航空|过路费|充电桩|taxi|metro|uber|rail)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val DIGITAL = Regex(
+        """(?:手机|电脑|数码|软件|会员|充值|云盘|连续包月|续费|App\s*Store|iCloud|Steam|腾讯视频|爱奇艺|优酷|哔哩哔哩|B站|网易云|QQ音乐|digital|software)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CLOTHING = Regex(
+        """(?:服饰|衣服|服装|裤子|鞋子|球鞋|运动鞋|优衣库|帽|包包)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val MEDICAL = Regex(
+        """(?:医疗|医院|诊所|挂号|药房|药店|买药|体检|牙科|眼科|pharmacy)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENTERTAINMENT = Regex(
+        """(?:电影|影院|游戏|剧本杀|密室|演唱会|门票|旅游|酒店|景区|Switch|movie|game)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EDUCATION = Regex(
+        """(?:书店|图书|课程|网课|培训|考试|报名费|学费|文具)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val HOME = Regex(
+        """(?:家居|日用|超市|便利店|全家|罗森|7-?Eleven|宜家|水费|电费|水电|燃气|煤气|物业|房租|房贷|宽带|话费|联通|移动|电信|快递|顺丰|菜鸟|home|grocery)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun categorize(text: String): String = when {
+        DINING.containsMatchIn(text) -> "餐饮"
+        TRANSPORT.containsMatchIn(text) -> "交通"
+        MEDICAL.containsMatchIn(text) -> "医疗"
+        EDUCATION.containsMatchIn(text) -> "学习"
+        CLOTHING.containsMatchIn(text) -> "服饰"
+        ENTERTAINMENT.containsMatchIn(text) -> "娱乐"
+        DIGITAL.containsMatchIn(text) -> "数码"
+        HOME.containsMatchIn(text) -> "居家"
+        else -> "其他"
     }
 }
 

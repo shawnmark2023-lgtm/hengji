@@ -362,14 +362,23 @@ object ImportFlowReducer {
             aliases.any { alias -> field.equals(alias, ignoreCase = true) }
         }
         return ImportMappingDraft(
-            occurredAt = match("occurredAt", "date", "time", "交易时间", "日期"),
-            amount = match("amount", "金额", "交易金额"),
-            merchant = match("merchant", "商户", "交易对方", "商品"),
-            category = match("category", "分类", "品类"),
-            direction = match("direction", "type", "收支类型", "交易类型"),
+            occurredAt = match(
+                "occurredAt", "date", "transaction date", "time", "timestamp",
+                "交易时间", "交易创建时间", "支付时间", "记账日期", "日期",
+            ),
+            amount = match("amount", "value", "cost", "金额(元)", "金额（元）", "金额", "交易金额"),
+            merchant = match(
+                "merchant", "description", "payee", "vendor", "name", "counterparty",
+                "商户", "交易对方", "商品", "收款方",
+            ),
+            category = match("category", "type_category", "分类", "品类", "交易类型", "交易分类", "类型"),
+            direction = match("direction", "type", "transaction type", "收/支", "收支类型"),
             currency = match("currency", "币种"),
-            note = match("note", "备注"),
-            externalId = match("externalId", "orderId", "订单号", "交易号"),
+            note = match("note", "notes", "memo", "comments", "备注", "商品说明"),
+            externalId = match(
+                "externalId", "orderId", "id", "transaction id",
+                "订单号", "交易号", "交易单号", "交易订单号", "商家订单号",
+            ),
         )
     }
 

@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.lifecycleScope
 import com.hengji.data.ProtectedLedgerOpenResult
 import com.hengji.data.openAndroidProtectedLedger
@@ -23,6 +25,7 @@ import com.hengji.app.application.PriceNotificationControl
 import com.hengji.app.application.QuickEntryRequest
 import com.hengji.app.application.LocalCaptureLaunchRequest
 import com.hengji.app.importflow.LocalCaptureMode
+import com.hengji.app.ui.WindowFoldPosture
 import com.hengji.connectors.LocalDocumentKind
 import com.hengji.connectors.ReviewedDocumentParseResult
 import com.hengji.connectors.ReviewedDocumentTextParser
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private var notificationStatus by mutableStateOf("系统通知默认关闭；仅在你主动允许后安排本地评估。")
     private var notificationCanRequest by mutableStateOf(true)
     private var systemReduceMotion by mutableStateOf(false)
+    private var foldPosture by mutableStateOf<WindowFoldPosture?>(null)
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -65,6 +69,30 @@ class MainActivity : ComponentActivity() {
         refreshNotificationStatus()
         refreshSystemReduceMotion()
         enableEdgeToEdge()
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+            val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
+            val widthPx = view.width
+            val heightPx = view.height
+            val cutout = insets.displayCutout
+            foldPosture = if (cutout != null && widthPx > 0 && heightPx > 0) {
+                val verticalSeam = cutout.boundingRects.firstOrNull { rect ->
+                    rect.top <= heightPx / 12 &&
+                        rect.bottom >= heightPx * 11 / 12 &&
+                        rect.left > widthPx / 4 &&
+                        rect.right < widthPx * 3 / 4
+                }
+                verticalSeam?.let { seam ->
+                    WindowFoldPosture(
+                        hingeLeft = (seam.left / density).dp,
+                        hingeRight = (seam.right / density).dp,
+                        isSeparating = true,
+                    )
+                }
+            } else {
+                null
+            }
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
         setContent {
             when (val state = storageState) {
                 AndroidStorageState.Loading -> AndroidStorageStartupStatus(
@@ -87,6 +115,7 @@ class MainActivity : ComponentActivity() {
                         disable = ::disablePriceNotifications,
                     ),
                     systemReduceMotion = systemReduceMotion,
+                    foldPosture = foldPosture,
                     personalInsightModelProvider = personalInsightModelProviderDelegate.value,
                 )
 

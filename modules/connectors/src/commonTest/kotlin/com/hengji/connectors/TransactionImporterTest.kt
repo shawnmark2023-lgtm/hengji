@@ -75,4 +75,37 @@ class TransactionImporterTest {
         assertTrue(ledger.snapshot().isEmpty())
         assertTrue(ledger.rollbackBatch("batch_123456", "2026-07-15T10:02:00Z").alreadyRolledBack)
     }
+
+    @Test
+    fun parsesRedactedWechatAndAlipayStyleCsvAndSkipsNeutralTransfers() {
+        val billCsv = """
+            微信支付账单明细
+            起始时间：2026-07-01 00:00:00
+            ----------------------微信支付账单明细列表--------------------
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),交易单号,备注
+            2026-07-01 08:30:12,商户消费,瑞幸咖啡,拿铁,支出,¥19.90,wx-001,早餐
+            2026/07/02 12:15:00,转账,公司报销,差旅,收入,¥350.00,wx-002,入账
+            2026-07-03 18:00:00,零钱通转入,零钱通,申购,不计收支,¥500.00,wx-003,/
+            ---导出结束---
+        """.trimIndent()
+        val billMapping = ImportFieldMapping(
+            occurredAt = "交易时间",
+            amount = "金额(元)",
+            merchant = "交易对方",
+            category = "交易类型",
+            direction = "收/支",
+            note = "备注",
+            externalId = "交易单号",
+        )
+        val preview = TransactionImporter().previewCsv(billCsv, billMapping, "local-file-csv")
+
+        assertEquals(2, preview.readyCount)
+        assertEquals(1, preview.invalidCount)
+        assertEquals(1_990L, preview.candidates[0].transaction?.amountMinor)
+        assertEquals(TransactionDirection.EXPENSE, preview.candidates[0].transaction?.direction)
+        assertEquals(35_000L, preview.candidates[1].transaction?.amountMinor)
+        assertEquals(TransactionDirection.INCOME, preview.candidates[1].transaction?.direction)
+        assertEquals(CandidateStatus.INVALID, preview.candidates[2].status)
+        assertTrue(preview.candidates[2].issues.any { it.code == ImportErrorCode.INVALID_DIRECTION })
+    }
 }

@@ -92,8 +92,14 @@ class InsightEngine(
             snapshot.currentPeriod,
             snapshot.currency,
         )
+        val activeCategoryCount = breakdown.categories.count { it.netSpend.minorUnits > 0 }
+        val effectiveThreshold = if (activeCategoryCount >= 5) {
+            minOf(config.categoryConcentrationBasisPoints, 2_600L)
+        } else {
+            config.categoryConcentrationBasisPoints
+        }
         breakdown.categories.filter {
-            it.netSpend.minorUnits > 0 && (it.shareBasisPoints ?: Long.MIN_VALUE) >= config.categoryConcentrationBasisPoints
+            it.netSpend.minorUnits > 0 && (it.shareBasisPoints ?: Long.MIN_VALUE) >= effectiveThreshold
         }.forEach { category ->
             val impact = category.netSpend.multiplyAndDivide(config.optimizationTargetBasisPoints, 10_000)
             add(
@@ -107,7 +113,7 @@ class InsightEngine(
                         InsightEvidence(
                             code = "category.share",
                             observed = EvidenceValue.BasisPoints(category.shareBasisPoints ?: 0),
-                            threshold = EvidenceValue.BasisPoints(config.categoryConcentrationBasisPoints),
+                            threshold = EvidenceValue.BasisPoints(effectiveThreshold),
                             relatedIds = listOf(category.categoryId.value),
                         ),
                         InsightEvidence("category.net_spend", EvidenceValue.Amount(category.netSpend)),
@@ -198,27 +204,33 @@ class InsightEngine(
             snapshot.currency,
         ).firstOrNull { it.netSpend.minorUnits > 0 } ?: return
         val share = merchant.shareBasisPoints ?: return
-        if (share < config.merchantConcentrationBasisPoints) return
+        val highFrequency = merchant.transactionCount >= 8 && share >= 400L
+        if (share < config.merchantConcentrationBasisPoints && !highFrequency) return
+        val effectiveThreshold = if (share >= config.merchantConcentrationBasisPoints) {
+            config.merchantConcentrationBasisPoints
+        } else {
+            400L
+        }
         add(
             Insight(
                 id = "merchant-concentration:${merchant.merchant.normalizedName}:${snapshot.currentPeriod.startInclusive}",
                 deduplicationKey = "merchant:${merchant.merchant.normalizedName}:concentration",
                 type = InsightType.MERCHANT_CONCENTRATION,
                 title = "Spending is concentrated at ${merchant.merchant.displayName}",
-                summary = "One merchant accounts for a high share of merchant-tagged net spending.",
+                summary = "One merchant accounts for a high share or repeat frequency of merchant-tagged net spending.",
                 evidence = listOf(
                     InsightEvidence(
                         "merchant.share",
                         EvidenceValue.BasisPoints(share),
-                        EvidenceValue.BasisPoints(config.merchantConcentrationBasisPoints),
+                        EvidenceValue.BasisPoints(effectiveThreshold),
                     ),
                     InsightEvidence("merchant.net_spend", EvidenceValue.Amount(merchant.netSpend)),
                     InsightEvidence("merchant.transactions", EvidenceValue.Count(merchant.transactionCount.toLong())),
                 ),
                 estimatedImpact = merchant.netSpend.multiplyAndDivide(config.optimizationTargetBasisPoints, 10_000),
-                impact = RuleScore(share.toInt().coerceIn(0, 10_000)),
-                confidence = RuleScore(9_000),
-                actionability = RuleScore(7_000),
+                impact = RuleScore(maxOf(share.toInt(), merchant.transactionCount * 350).coerceIn(1_500, 10_000)),
+                confidence = RuleScore(if (share >= config.merchantConcentrationBasisPoints) 9_000 else 8_500),
+                actionability = RuleScore(7_500),
                 action = InsightAction("transactions.filter_merchant", "Review merchant transactions", merchant.merchant.normalizedName),
             ),
         )

@@ -2,6 +2,7 @@ package com.hengji.app.model
 
 import com.hengji.app.application.SaleTargetProjection
 import com.hengji.app.application.SaleTargetStatus
+import com.hengji.domain.AssetStatus
 import com.hengji.insights.InsightFeedback
 import com.hengji.insights.InsightLearningStage
 import com.hengji.insights.PersonalInsightGenerationResult
@@ -27,6 +28,43 @@ data class DemoTransaction(
     val sourceLabel: String,
     val kind: EntryKind = EntryKind.Expense,
     val inCurrentPeriod: Boolean = true,
+    val note: String? = null,
+    val currencyCode: String = "CNY",
+    val originalTransactionId: String? = null,
+) {
+    val monthKey: String
+        get() = "${bookedOn.year} 年 ${bookedOn.month.ordinal + 1} 月"
+}
+
+object HengjiCategories {
+    val entries: List<Pair<String, String>> = listOf(
+        "dining" to "餐饮",
+        "transport" to "交通",
+        "home" to "居家",
+        "digital" to "数码",
+        "clothing" to "服饰",
+        "medical" to "医疗",
+        "entertainment" to "娱乐",
+        "education" to "学习",
+        "other" to "其他",
+    )
+
+    val labels: List<String> = entries.map { it.second }
+
+    private val idByLabel: Map<String, String> = entries.associate { (id, label) -> label to id }
+    private val labelById: Map<String, String> = entries.toMap()
+
+    fun idForLabel(label: String): String = idByLabel[label] ?: "other"
+
+    fun labelForId(id: String): String = labelById[id] ?: "其他"
+}
+
+data class DemoMaintenanceItem(
+    val id: String,
+    val occurredOn: LocalDate,
+    val amountMinor: Long,
+    val currencyCode: String,
+    val description: String? = null,
 )
 
 data class DemoAsset(
@@ -51,6 +89,14 @@ data class DemoAsset(
     val dailyCostMinor: Long = totalCostMinor / ownedDays.coerceAtLeast(1),
     val netDailyCostMinor: Long = (totalCostMinor - currentValueMinor) / ownedDays.coerceAtLeast(1),
     val costPerUseMinor: Long = (totalCostMinor - currentValueMinor) / usageCount.coerceAtLeast(1),
+    val categoryLabel: String = "数码",
+    val status: AssetStatus = AssetStatus.ACTIVE,
+    val purchasedOn: LocalDate? = null,
+    val warrantyEndsOn: LocalDate? = null,
+    val warrantyDaysRemaining: Int? = null,
+    val maintenanceTotalMinor: Long = 0L,
+    val maintenanceCount: Int = 0,
+    val maintenanceItems: List<DemoMaintenanceItem> = emptyList(),
 ) {
     init {
         require(ownedDays >= 0)
@@ -79,6 +125,43 @@ data class DemoInsight(
     val feedback: InsightFeedback = InsightFeedback.NEW,
     val personalizationReason: String? = null,
     val modelDisclosure: String? = null,
+    val actionCode: String = "",
+    val actionTargetId: String? = null,
+)
+
+data class DetectedSubscriptionItem(
+    val merchantName: String,
+    val cadenceLabel: String,
+    val typicalAmountMinor: Long,
+    val monthlyEquivalentMinor: Long,
+    val annualEquivalentMinor: Long,
+    val paymentCount: Int,
+    val nextExpectedLabel: String,
+    val currencyCode: String = "CNY",
+)
+
+data class MonthlyCashflowPoint(
+    val monthLabel: String,
+    val spendMinor: Long,
+    val incomeMinor: Long,
+)
+
+data class TopMerchantSpend(
+    val merchantName: String,
+    val netSpendMinor: Long,
+    val transactionCount: Int,
+)
+
+data class LocalFinanceSnapshot(
+    val activeCnyTransactionCount: Int,
+    val currentMonthSpendMinor: Long,
+    val currentMonthIncomeMinor: Long,
+    val savingsRateBasisPoints: Long?,
+    val dailyAverageSpendMinor: Long,
+    val sixMonthTrend: List<MonthlyCashflowPoint>,
+    val topMerchants: List<TopMerchantSpend>,
+    val foreignCurrencyCounts: Map<String, Int>,
+    val referencePeriodLabel: String? = null,
 )
 
 data class PersonalInsightFeed(
@@ -91,6 +174,8 @@ data class PersonalInsightFeed(
     val observedExpenseMonthCount: Int = 0,
     val firstAnalysisEligible: Boolean = false,
     val daysUntilFirstAnalysis: Int = 90,
+    val detectedSubscriptions: List<DetectedSubscriptionItem> = emptyList(),
+    val localFinanceSnapshot: LocalFinanceSnapshot? = null,
 ) {
     init {
         require(learningPercent in 0..100)

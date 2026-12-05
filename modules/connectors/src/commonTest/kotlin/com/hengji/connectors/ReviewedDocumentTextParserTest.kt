@@ -174,4 +174,41 @@ class ReviewedDocumentTextParserTest {
         assertIs<ReviewedDocumentBatchParseResult.Rejected>(excessive)
         assertTrue(excessive.reason.contains(MAX_REVIEWED_CAPTURE_CANDIDATES.toString()))
     }
+
+    @Test
+    fun `explicit plus prefix day before yesterday and expanded chinese merchants work cleanly`() {
+        val result = assertIs<ReviewedDocumentBatchParseResult.Batch>(
+            ReviewedDocumentBatchParser().parse(
+                text = """
+                    前天
+                    好友转账
+                    +￥88.00
+                    瑞幸咖啡
+                    -￥19.90
+                    铁路12306
+                    -￥158.00
+                    哔哩哔哩会员
+                    -￥25.00
+                    兼职报酬
+                    +120.00
+                    顺丰速运
+                    -￥12.00
+                """.trimIndent(),
+                sourceKind = LocalDocumentKind.IMAGE,
+                asOf = LocalDate(2026, 8, 3),
+                allowDefaultDate = false,
+            ),
+        ).value
+
+        assertEquals(6, result.candidates.size)
+        assertTrue(result.candidates.all { it.bookedOn == LocalDate(2026, 8, 1) })
+        assertEquals(
+            listOf("其他", "餐饮", "交通", "数码", "其他", "居家"),
+            result.candidates.map { it.categoryHint },
+        )
+        assertEquals(
+            listOf("income", "expense", "expense", "expense", "income", "expense"),
+            result.candidates.map { it.direction },
+        )
+    }
 }

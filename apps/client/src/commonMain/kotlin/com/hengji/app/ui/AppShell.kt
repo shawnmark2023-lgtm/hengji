@@ -1,5 +1,18 @@
 package com.hengji.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,41 +29,63 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hengji.app.navigation.AppDestination
 import com.hengji.app.theme.HengjiSpacing
+import com.hengji.app.theme.HengjiTokens
 import com.hengji.app.ui.components.BrandBlock
 import com.hengji.app.ui.components.GlassSurface
+import com.hengji.app.ui.components.HengjiInsetPanel
 import com.hengji.app.ui.components.LocalOnlyBadge
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+data class WindowFoldPosture(
+    val hingeLeft: Dp,
+    val hingeRight: Dp,
+    val isSeparating: Boolean = true,
+) {
+    val hingeWidth: Dp
+        get() = (hingeRight - hingeLeft).coerceAtLeast(0.dp)
+}
 
 @Composable
 fun AdaptiveAppShell(
@@ -59,25 +94,57 @@ fun AdaptiveAppShell(
     onAddTransaction: () -> Unit,
     paneTitle: String = destination.label,
     allowPageSwipe: Boolean = true,
+    reduceMotion: Boolean = false,
+    foldPosture: WindowFoldPosture? = null,
     modifier: Modifier = Modifier,
     content: @Composable (AppDestination) -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val effectiveWidth = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val effectiveWidth = maxWidth / fontScale
+        val effectiveHeight = maxHeight / fontScale
+        val validDualPane = foldPosture != null &&
+            foldPosture.isSeparating &&
+            foldPosture.hingeLeft >= 280.dp &&
+            (maxWidth - foldPosture.hingeRight) >= 280.dp
+
         when {
-            effectiveWidth < 700.dp -> CompactShell(
+            validDualPane -> DualPaneHingeShell(
+                destination = destination,
+                onDestinationChange = onDestinationChange,
+                onAddTransaction = onAddTransaction,
+                paneTitle = paneTitle,
+                reduceMotion = reduceMotion,
+                foldPosture = foldPosture,
+                maxHeight = maxHeight,
+                content = content,
+            )
+            effectiveHeight < 480.dp && effectiveWidth >= 480.dp -> RailShell(
+                destination = destination,
+                onDestinationChange = onDestinationChange,
+                onAddTransaction = onAddTransaction,
+                paneTitle = paneTitle,
+                reduceMotion = reduceMotion,
+                maxHeight = maxHeight,
+                content = content,
+            )
+            effectiveWidth < 600.dp -> CompactShell(
                 destination = destination,
                 onDestinationChange = onDestinationChange,
                 onAddTransaction = onAddTransaction,
                 paneTitle = paneTitle,
                 allowPageSwipe = allowPageSwipe,
+                reduceMotion = reduceMotion,
+                containerWidth = maxWidth,
                 content = content,
             )
-            effectiveWidth < 1080.dp -> RailShell(
+            effectiveWidth < 1060.dp -> RailShell(
                 destination = destination,
                 onDestinationChange = onDestinationChange,
                 onAddTransaction = onAddTransaction,
                 paneTitle = paneTitle,
+                reduceMotion = reduceMotion,
+                maxHeight = maxHeight,
                 content = content,
             )
             else -> ExpandedShell(
@@ -85,6 +152,8 @@ fun AdaptiveAppShell(
                 onDestinationChange = onDestinationChange,
                 onAddTransaction = onAddTransaction,
                 paneTitle = paneTitle,
+                reduceMotion = reduceMotion,
+                maxHeight = maxHeight,
                 content = content,
             )
         }
@@ -98,27 +167,47 @@ private fun CompactShell(
     onAddTransaction: () -> Unit,
     paneTitle: String,
     allowPageSwipe: Boolean,
+    reduceMotion: Boolean,
+    containerWidth: Dp,
     content: @Composable (AppDestination) -> Unit,
 ) {
+    val tokens = HengjiTokens.colors
     val destinations = AppDestination.entries
+    val ultraNarrow = containerWidth < 360.dp
     val pagerState = rememberPagerState(
         initialPage = destinations.indexOf(destination).coerceAtLeast(0),
         pageCount = { destinations.size },
     )
-    LaunchedEffect(destination, allowPageSwipe) {
+    LaunchedEffect(destination, allowPageSwipe, reduceMotion) {
         if (allowPageSwipe) {
             val target = destinations.indexOf(destination).coerceAtLeast(0)
-            if (pagerState.currentPage != target) pagerState.scrollToPage(target)
+            if (pagerState.currentPage != target) {
+                if (reduceMotion || kotlin.math.abs(target - pagerState.currentPage) > 1) {
+                    pagerState.scrollToPage(target)
+                } else {
+                    pagerState.animateScrollToPage(
+                        page = target,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                }
+            }
         }
     }
-    LaunchedEffect(pagerState.currentPage, allowPageSwipe) {
-        if (allowPageSwipe) {
-            val page = destinations[pagerState.currentPage]
-            if (page != destination) onDestinationChange(page)
-        }
+    LaunchedEffect(pagerState, allowPageSwipe) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (allowPageSwipe) {
+                    val page = destinations[settled]
+                    if (page != destination) onDestinationChange(page)
+                }
+            }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(Modifier.fillMaxSize().background(tokens.canvas)) {
         if (allowPageSwipe) {
             HorizontalPager(
                 state = pagerState,
@@ -151,15 +240,20 @@ private fun CompactShell(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = HengjiSpacing.sm, vertical = HengjiSpacing.sm),
+                .padding(
+                    horizontal = if (ultraNarrow) HengjiSpacing.xs else HengjiSpacing.sm,
+                    vertical = HengjiSpacing.sm,
+                ),
             shape = RoundedCornerShape(28.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = if (ultraNarrow) 4.dp else 6.dp, vertical = 6.dp),
         ) {
             Row(Modifier.fillMaxWidth()) {
                 destinations.forEach { item ->
                     CompactDockItem(
                         item = item,
                         selected = item == destination,
+                        reduceMotion = reduceMotion,
+                        ultraNarrow = ultraNarrow,
                         onClick = { onDestinationChange(item) },
                         modifier = Modifier.weight(1f),
                     )
@@ -170,15 +264,20 @@ private fun CompactShell(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = HengjiSpacing.lg, bottom = 92.dp),
+                .padding(
+                    end = if (ultraNarrow) HengjiSpacing.md else HengjiSpacing.lg,
+                    bottom = 92.dp,
+                ),
         ) {
             FloatingActionButton(
                 onClick = onAddTransaction,
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(if (ultraNarrow) 50.dp else 54.dp)
                     .semantics { contentDescription = "记一笔" },
+                shape = RoundedCornerShape(18.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp),
             ) {
                 Icon(Icons.Default.Add, contentDescription = null)
             }
@@ -190,17 +289,28 @@ private fun CompactShell(
 private fun CompactDockItem(
     item: AppDestination,
     selected: Boolean,
+    reduceMotion: Boolean,
+    ultraNarrow: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val tokens = HengjiTokens.colors
+    val targetContentColor = if (selected) tokens.jade else MaterialTheme.colorScheme.onSurfaceVariant
+    val targetPillColor = if (selected) tokens.jadeTint else Color.Transparent
+    val contentColor by animateColorAsState(
+        targetValue = targetContentColor,
+        animationSpec = tween(if (reduceMotion) 0 else 180),
+    )
+    val pillColor by animateColorAsState(
+        targetValue = targetPillColor,
+        animationSpec = tween(if (reduceMotion) 0 else 180),
+    )
+
     Column(
         modifier = modifier
-            .heightIn(min = 56.dp)
+            .heightIn(min = if (ultraNarrow) 52.dp else 56.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f) else Color.Transparent,
-            )
+            .background(pillColor)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .semantics(mergeDescendants = true) {}
             .padding(horizontal = 2.dp, vertical = 6.dp),
@@ -210,15 +320,21 @@ private fun CompactDockItem(
         Icon(
             imageVector = item.icon,
             contentDescription = null,
-            modifier = Modifier.size(21.dp),
+            modifier = Modifier.size(if (ultraNarrow) 18.dp else 20.dp),
             tint = contentColor,
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = item.label,
-            style = MaterialTheme.typography.labelSmall,
+            style = if (ultraNarrow) {
+                MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp)
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -229,45 +345,180 @@ private fun RailShell(
     onDestinationChange: (AppDestination) -> Unit,
     onAddTransaction: () -> Unit,
     paneTitle: String,
+    reduceMotion: Boolean,
+    maxHeight: Dp,
     content: @Composable (AppDestination) -> Unit,
 ) {
+    val tokens = HengjiTokens.colors
+    val compactHeight = maxHeight < 520.dp
     Row(Modifier.fillMaxSize()) {
-        NavigationRail(
-            modifier = Modifier.fillMaxHeight(),
-            containerColor = MaterialTheme.colorScheme.surface,
-            header = {
-                BrandBlock(compact = true, modifier = Modifier.padding(vertical = HengjiSpacing.md))
-                FloatingActionButton(
-                    onClick = onAddTransaction,
-                    modifier = Modifier.padding(vertical = HengjiSpacing.lg),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+        if (compactHeight) {
+            Surface(
+                modifier = Modifier.width(76.dp).fillMaxHeight(),
+                color = tokens.cardSurface,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(vertical = 6.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "记一笔")
+                    FloatingActionButton(
+                        onClick = onAddTransaction,
+                        modifier = Modifier.size(40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 2.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "记一笔",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    AppDestination.entries.forEach { item ->
+                        val selected = item == destination
+                        CompactDockItem(
+                            item = item,
+                            selected = selected,
+                            reduceMotion = reduceMotion,
+                            ultraNarrow = true,
+                            onClick = { onDestinationChange(item) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-            },
-        ) {
-            AppDestination.entries.forEach { item ->
-                NavigationRailItem(
-                    selected = item == destination,
-                    onClick = { onDestinationChange(item) },
-                    icon = { Icon(item.icon, contentDescription = null) },
-                    label = { Text(item.label) },
-                )
+            }
+        } else {
+            NavigationRail(
+                modifier = Modifier.fillMaxHeight(),
+                containerColor = tokens.cardSurface,
+                header = {
+                    BrandBlock(compact = true, modifier = Modifier.padding(vertical = HengjiSpacing.md))
+                    FloatingActionButton(
+                        onClick = onAddTransaction,
+                        modifier = Modifier.padding(vertical = HengjiSpacing.md),
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 2.dp),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "记一笔")
+                    }
+                },
+            ) {
+                AppDestination.entries.forEach { item ->
+                    NavigationRailItem(
+                        selected = item == destination,
+                        onClick = { onDestinationChange(item) },
+                        icon = { Icon(item.icon, contentDescription = null) },
+                        label = { Text(item.label, maxLines = 1) },
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = tokens.jade,
+                            selectedTextColor = tokens.jade,
+                            indicatorColor = tokens.jadeTint,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                    )
+                }
             }
         }
         HorizontalDivider(
             modifier = Modifier.fillMaxHeight().width(1.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
+            color = tokens.hairline,
         )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .semantics { this.paneTitle = paneTitle },
+        ShellContentCanvas(
+            destination = destination,
+            paneTitle = paneTitle,
+            reduceMotion = reduceMotion,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun DualPaneHingeShell(
+    destination: AppDestination,
+    onDestinationChange: (AppDestination) -> Unit,
+    onAddTransaction: () -> Unit,
+    paneTitle: String,
+    reduceMotion: Boolean,
+    foldPosture: WindowFoldPosture,
+    maxHeight: Dp,
+    content: @Composable (AppDestination) -> Unit,
+) {
+    val tokens = HengjiTokens.colors
+    val needsSidebarScroll = maxHeight < 560.dp
+    Row(Modifier.fillMaxSize().background(tokens.canvas)) {
+        Surface(
+            modifier = Modifier
+                .width(foldPosture.hingeLeft)
+                .fillMaxHeight(),
+            color = tokens.cardSurface,
         ) {
-            content(destination)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .let { base ->
+                        if (needsSidebarScroll) base.verticalScroll(rememberScrollState()) else base
+                    }
+                    .padding(horizontal = HengjiSpacing.lg, vertical = HengjiSpacing.lg),
+            ) {
+                BrandBlock(modifier = Modifier.padding(horizontal = HengjiSpacing.xxs))
+                Spacer(Modifier.height(HengjiSpacing.md))
+                Button(
+                    onClick = onAddTransaction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .semantics { contentDescription = "记一笔" },
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = HengjiSpacing.md),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(Modifier.width(HengjiSpacing.xs))
+                    Text("记一笔", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(HengjiSpacing.lg))
+                EditorialSidebarItems(
+                    destination = destination,
+                    onDestinationChange = onDestinationChange,
+                    reduceMotion = reduceMotion,
+                )
+                Spacer(Modifier.weight(1f))
+                HengjiInsetPanel(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        LocalOnlyBadge()
+                        Text(
+                            "双屏铰链防遮挡布局 · 本机加密留存",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
+
+        Box(
+            modifier = Modifier
+                .width(foldPosture.hingeWidth.coerceAtLeast(1.dp))
+                .fillMaxHeight()
+                .background(tokens.hairline.copy(alpha = 0.45f)),
+        )
+
+        ShellContentCanvas(
+            destination = destination,
+            paneTitle = paneTitle,
+            reduceMotion = reduceMotion,
+            modifier = Modifier.weight(1f),
+            content = content,
+        )
     }
 }
 
@@ -277,21 +528,33 @@ private fun ExpandedShell(
     onDestinationChange: (AppDestination) -> Unit,
     onAddTransaction: () -> Unit,
     paneTitle: String,
+    reduceMotion: Boolean,
+    maxHeight: Dp,
     content: @Composable (AppDestination) -> Unit,
 ) {
+    val tokens = HengjiTokens.colors
+    val needsSidebarScroll = maxHeight < 560.dp
     Row(Modifier.fillMaxSize()) {
         Surface(
-            modifier = Modifier.width(232.dp).fillMaxHeight(),
-            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.width(248.dp).fillMaxHeight(),
+            color = tokens.cardSurface,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = HengjiSpacing.sm, vertical = HengjiSpacing.lg),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .let { base ->
+                        if (needsSidebarScroll) base.verticalScroll(rememberScrollState()) else base
+                    }
+                    .padding(horizontal = HengjiSpacing.md, vertical = HengjiSpacing.lg),
             ) {
-                BrandBlock(modifier = Modifier.padding(horizontal = HengjiSpacing.xs))
+                BrandBlock(modifier = Modifier.padding(horizontal = HengjiSpacing.xxs))
                 Spacer(Modifier.height(HengjiSpacing.lg))
                 Button(
                     onClick = onAddTransaction,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "记一笔" },
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = HengjiSpacing.md),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -301,79 +564,140 @@ private fun ExpandedShell(
                     Text("记一笔", fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(HengjiSpacing.lg))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppDestination.entries.forEach { item ->
-                        val selected = item == destination
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = selected,
-                                    role = Role.Tab,
-                                    onClick = { onDestinationChange(item) },
-                                ),
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
-                            } else {
-                                Color.Transparent
-                            },
-                            contentColor = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = HengjiSpacing.sm, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .width(3.dp)
-                                        .height(30.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                        ),
-                                )
-                                Spacer(Modifier.width(HengjiSpacing.sm))
-                                Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(HengjiSpacing.sm))
-                                Column {
-                                    Text(item.label, style = MaterialTheme.typography.labelLarge)
-                                    Text(
-                                        item.supportingLabel,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
+                EditorialSidebarItems(
+                    destination = destination,
+                    onDestinationChange = onDestinationChange,
+                    reduceMotion = reduceMotion,
+                )
+                Spacer(Modifier.weight(1f))
+                HengjiInsetPanel(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        LocalOnlyBadge()
+                        Text(
+                            "本机加密持久化 · 默认不联网",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                LocalOnlyBadge(modifier = Modifier.align(Alignment.CenterHorizontally))
-                Spacer(Modifier.height(HengjiSpacing.xs))
-                Text(
-                    "本机处理 · 默认不联网",
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
         HorizontalDivider(
             modifier = Modifier.fillMaxHeight().width(1.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
+            color = tokens.hairline,
         )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .semantics { this.paneTitle = paneTitle },
-        ) {
-            content(destination)
+        ShellContentCanvas(
+            destination = destination,
+            paneTitle = paneTitle,
+            reduceMotion = reduceMotion,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun EditorialSidebarItems(
+    destination: AppDestination,
+    onDestinationChange: (AppDestination) -> Unit,
+    reduceMotion: Boolean,
+) {
+    val tokens = HengjiTokens.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AppDestination.entries.forEach { item ->
+            val selected = item == destination
+            val bgColor by animateColorAsState(
+                targetValue = if (selected) tokens.jadeTint else Color.Transparent,
+                animationSpec = tween(if (reduceMotion) 0 else 180),
+            )
+            val iconTint by animateColorAsState(
+                targetValue = if (selected) tokens.jade else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = tween(if (reduceMotion) 0 else 180),
+            )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = selected,
+                        role = Role.Tab,
+                        onClick = { onDestinationChange(item) },
+                    )
+                    .semantics(mergeDescendants = true) {},
+                shape = RoundedCornerShape(14.dp),
+                color = bgColor,
+                border = if (selected) BorderStroke(1.dp, tokens.jade.copy(alpha = 0.22f)) else null,
+                contentColor = if (selected) tokens.onJadeTint else MaterialTheme.colorScheme.onSurfaceVariant,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = HengjiSpacing.sm, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .height(28.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) tokens.jade else Color.Transparent),
+                    )
+                    Spacer(Modifier.width(HengjiSpacing.sm))
+                    Icon(
+                        item.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = iconTint,
+                    )
+                    Spacer(Modifier.width(HengjiSpacing.sm))
+                    Column {
+                        Text(
+                            item.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                        Text(
+                            item.supportingLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellContentCanvas(
+    destination: AppDestination,
+    paneTitle: String,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable (AppDestination) -> Unit,
+) {
+    val tokens = HengjiTokens.colors
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(tokens.canvas)
+            .semantics { this.paneTitle = paneTitle },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        AnimatedContent(
+            targetState = destination,
+            modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize(),
+            transitionSpec = {
+                if (reduceMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 32 }) togetherWith
+                        fadeOut(tween(120))
+                }
+            },
+        ) { page ->
+            content(page)
         }
     }
 }

@@ -15,13 +15,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.hengji.app.theme.HengjiTokens
+import com.hengji.app.ui.components.HengjiInsetPanel
 
 @Composable
 internal fun PrivacyNoticeDialog(
     onDismiss: () -> Unit,
 ) {
+    val tokens = HengjiTokens.colors
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = tokens.cardSurface,
         title = { Text("隐私说明") },
         text = {
             Column(
@@ -29,7 +33,7 @@ internal fun PrivacyNoticeDialog(
                     .fillMaxWidth()
                     .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 PrivacySection(
                     title = "本地优先",
@@ -75,16 +79,19 @@ private fun PrivacySection(
     title: String,
     body: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.semantics { heading() },
-        )
-        Text(
-            text = body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    HengjiInsetPanel(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = HengjiTokens.colors.jade,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

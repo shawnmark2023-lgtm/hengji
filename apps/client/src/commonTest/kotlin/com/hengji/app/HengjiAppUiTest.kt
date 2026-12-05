@@ -376,10 +376,14 @@ class HengjiAppUiTest {
         assertTrue(observed.candidates.all { it.candidateKey.startsWith("candidate-") })
         assertTrue(!observed.toString().contains("模型隐私商户"))
         assertTrue(!observed.toString().contains("model-test"))
+        onNode(verticalPage).performScrollToNode(hasText("立即重新分析"))
+        onNodeWithText("立即重新分析").performClick()
+        waitUntil { provider.calls == 2 }
         onNode(verticalPage).performScrollToNode(hasText("关闭智能分析"))
         onNodeWithText("关闭智能分析").performClick()
         onNode(verticalPage).performScrollToNode(hasText("开启智能分析"))
         onNodeWithText("开启智能分析").assertIsDisplayed()
+        onNodeWithText("为你整理的本期重点").assertDoesNotExist()
     }
 
     private fun ComposeUiTest.setHengjiContent(

@@ -175,7 +175,7 @@ class AndroidImportDocumentPicker(
             readBounded(input, UserDocumentPolicy.maximumBytes(purpose))
         }
             ?: error("无法读取所选文件")
-        return UserDocumentPolicy.decode(
+        return JvmCsvBytesDecoder.decodeWithChineseCsvFallback(
             displayName = displayName,
             bytes = bytes,
             format = format,

@@ -7,6 +7,7 @@ import com.hengji.app.importflow.ImportFlowPort
 import com.hengji.app.importflow.ImportSource
 import com.hengji.app.importflow.LocalCaptureMode
 import com.hengji.connectors.CandidateStatus
+import com.hengji.connectors.ChineseBillCsvNormalizer
 import com.hengji.connectors.ImportCommitResult
 import com.hengji.connectors.ImportFieldMapping
 import com.hengji.connectors.ImportPreview
@@ -15,6 +16,7 @@ import com.hengji.connectors.TransactionDirection
 import com.hengji.connectors.TransactionImporter
 import com.hengji.connectors.ReviewedDocumentBatch
 import com.hengji.data.CommitImportBatchRequest
+import com.hengji.app.model.HengjiCategories
 import com.hengji.domain.CategoryId
 import com.hengji.domain.CurrencyCode
 import com.hengji.domain.Merchant
@@ -263,7 +265,7 @@ class LocalImportFlowPort(
                 },
                 amount = Money(external.amountMinor, CurrencyCode(external.currency)),
                 bookedOn = parseBookedDate(external.occurredAt),
-                categoryId = CategoryId(normalizeCategory(external.category)),
+                categoryId = CategoryId(normalizeCategory(external.category, external.merchant, external.note)),
                 merchant = external.merchant?.takeIf { it.isNotBlank() }?.let(::Merchant),
                 source = TransactionSource.FILE_IMPORT,
                 note = external.note?.take(2_000),
@@ -327,10 +329,13 @@ class LocalImportFlowPort(
     }
 
     private fun inspectCsv(content: String): Pair<List<String>, List<Map<String, String>>> {
-        val lines = content.removePrefix("\uFEFF").lineSequence().filter { it.isNotBlank() }.take(6).toList()
+        val normalized = ChineseBillCsvNormalizer.normalize(content)
+        val lines = normalized.removePrefix("\uFEFF").lineSequence().filter { it.isNotBlank() }.take(6).toList()
         require(lines.isNotEmpty()) { "CSV 文件为空" }
-        val fields = parseSimpleCsvLine(lines.first()).map(String::trim)
-        require(fields.none { it.isBlank() } && fields.distinct().size == fields.size) { "CSV 表头无效或重复" }
+        val fields = parseSimpleCsvLine(lines.first()).mapIndexed { index, raw ->
+            raw.trim().ifEmpty { "column_${index + 1}" }
+        }
+        require(fields.distinct().size == fields.size) { "CSV 表头无效或重复" }
         val rows = lines.drop(1).map { line ->
             val cells = parseSimpleCsvLine(line)
             fields.mapIndexed { index, field -> field to cells.getOrElse(index) { "" } }.toMap()
@@ -366,7 +371,13 @@ class LocalImportFlowPort(
                     cell.append('"')
                     index++
                 }
-                char == '"' -> quoted = !quoted
+                char == '"' -> if (!quoted && cell.isEmpty()) {
+                    quoted = true
+                } else if (quoted) {
+                    quoted = false
+                } else {
+                    cell.append('"')
+                }
                 char == ',' && !quoted -> {
                     cells += cell.toString()
                     cell.clear()
@@ -381,14 +392,42 @@ class LocalImportFlowPort(
     }
 
     private fun parseBookedDate(value: String): LocalDate =
-        LocalDate.parse(value.take(10))
+        LocalDate.parse(value.replace('/', '-').take(10))
 
-    private fun normalizeCategory(value: String?): String = when (value?.trim()?.lowercase()) {
-        "餐饮", "food", "dining" -> "dining"
-        "交通", "transport" -> "transport"
-        "居家", "家居", "home" -> "home"
-        "数码", "digital" -> "digital"
-        else -> "other"
+    private fun normalizeCategory(
+        value: String?,
+        merchant: String? = null,
+        note: String? = null,
+    ): String {
+        val normalizedRaw = value?.trim()?.lowercase()
+        val specificDirect = when (normalizedRaw) {
+            "餐饮", "餐饮美食", "food", "dining", "eating-out", "groceries", "restaurant", "coffee" -> "dining"
+            "交通", "交通出行", "transport", "transportation", "car", "travel", "transit", "commute", "fuel" -> "transport"
+            "居家", "家居", "家居家装", "日用百货", "生活日用", "充值缴费", "住房物业",
+            "home", "housing", "rent", "mortgage & rent", "utilities",
+            -> "home"
+            "数码", "数码电器", "digital", "electronics", "technology", "technology/software", "software" -> "digital"
+            "服饰", "服饰装扮", "穿戴", "clothing", "apparel" -> "clothing"
+            "医疗", "医疗健康", "medical", "health", "health-fitness", "healthcare", "pharmacy" -> "medical"
+            "娱乐", "文化休闲", "运动户外", "休闲娱乐", "entertainment", "games" -> "entertainment"
+            "学习", "教育培训", "读书学习", "education", "books", "tuition" -> "education"
+            else -> null
+        }
+        if (specificDirect != null) return specificDirect
+
+        val hintText = listOfNotNull(merchant, note).joinToString(" ").trim()
+        if (hintText.isNotEmpty()) {
+            val suggestedLabel = LocalCategorySuggester.suggest(hintText)
+            if (suggestedLabel != "其他") {
+                return HengjiCategories.idForLabel(suggestedLabel)
+            }
+        }
+
+        return when (normalizedRaw) {
+            "shopping", "购物", "网购", "亲友代付", "亲属卡交易" -> "home"
+            "subscriptions", "subscription", "订阅" -> "entertainment"
+            else -> "other"
+        }
     }
 
     private fun sourceConnectorId(document: ImportDocumentSummary): String =

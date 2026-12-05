@@ -4,9 +4,14 @@ import com.hengji.app.application.AssetSaleTargetProjector
 import com.hengji.data.DemoLedger
 import com.hengji.data.LedgerSnapshot
 import com.hengji.domain.AssetCostCalculator
+import com.hengji.domain.CurrencyCode
 import com.hengji.domain.DateRange
+import com.hengji.domain.ExactMath
 import com.hengji.domain.MarketQuoteEstimator
+import com.hengji.domain.Money
+import com.hengji.domain.MoneyRounding
 import com.hengji.domain.QuoteProvenance
+import com.hengji.domain.Transaction
 import com.hengji.domain.TransactionKind
 import com.hengji.domain.TransactionSource
 import com.hengji.insights.EvidenceValue
@@ -19,6 +24,9 @@ import com.hengji.insights.InsightType
 import com.hengji.insights.PersonalInsightProfile
 import com.hengji.insights.PersonalInsightProfileBuilder
 import com.hengji.insights.PersonalInsightModelContextFactory
+import com.hengji.insights.SpendingMetrics
+import com.hengji.insights.SubscriptionCadence
+import com.hengji.insights.SubscriptionDetector
 import com.hengji.insights.FIRST_PERSONAL_ANALYSIS_DAYS
 import kotlinx.datetime.LocalDate
 
@@ -51,7 +59,11 @@ internal object DomainDemoData {
                     category = categoryLabel(transaction.categoryId.value),
                     amountMinor = signedAmount,
                     bookedOn = transaction.bookedOn,
-                    dateLabel = "${transaction.bookedOn.month.ordinal + 1} 月 ${transaction.bookedOn.day} 日",
+                    dateLabel = if (transaction.bookedOn.year == asOf.year) {
+                        "${transaction.bookedOn.month.ordinal + 1} 月 ${transaction.bookedOn.day} 日"
+                    } else {
+                        "${transaction.bookedOn.year} 年 ${transaction.bookedOn.month.ordinal + 1} 月 ${transaction.bookedOn.day} 日"
+                    },
                     sourceLabel = sourceLabel(transaction.source),
                     kind = when (transaction.kind) {
                         TransactionKind.EXPENSE -> EntryKind.Expense
@@ -59,6 +71,9 @@ internal object DomainDemoData {
                         TransactionKind.REFUND -> EntryKind.Refund
                     },
                     inCurrentPeriod = transaction.bookedOn >= currentPeriodStart && transaction.bookedOn <= asOf,
+                    note = transaction.note?.takeIf(String::isNotBlank),
+                    currencyCode = transaction.amount.currency.value,
+                    originalTransactionId = transaction.originalTransactionId?.value,
                 )
             }
             .toList()
@@ -78,21 +93,27 @@ internal object DomainDemoData {
             val latestQuoteDateLabel = latestQuoteDate?.let {
                 "${it.month.ordinal + 1} 月 ${it.day} 日"
             }
+            val assetMaintenance = snapshot.maintenanceCosts.filter { it.assetId == asset.id }
+            val maintenanceTotalMinor = assetMaintenance.fold(0L) { sum, cost ->
+                ExactMath.add(sum, cost.amount.minorUnits)
+            }
             val metrics = AssetCostCalculator.calculate(
                 asset = asset,
-                maintenanceCosts = snapshot.maintenanceCosts.filter { it.assetId == asset.id },
+                maintenanceCosts = assetMaintenance,
                 usageEvents = snapshot.usageEvents.filter { it.assetId == asset.id },
                 asOf = asOf,
-                residualValue = estimate?.median ?: asset.currentEstimatedValue
-                    ?: error("Demo asset must have a residual estimate"),
+                residualValue = estimate?.median ?: asset.currentEstimatedValue ?: Money.zero(asset.purchasePrice.currency),
             )
+            val warrantyRemaining = asset.warrantyEndsOn?.let { warranty ->
+                (warranty.toEpochDays() - asOf.toEpochDays()).toInt()
+            }
             DemoAsset(
                 id = asset.id.value,
                 name = asset.name,
                 variant = when (asset.id.value) {
                     "asset-headphones" -> "无线 · 国行 · 良好"
                     "asset-chair" -> "黑色 · 良好"
-                    else -> "规格待补充"
+                    else -> "${categoryLabel(asset.categoryId.value)} · ${asset.purchasedOn}"
                 },
                 ownedDays = metrics.ownedDays,
                 usageCount = metrics.useQuantity.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
@@ -129,6 +150,24 @@ internal object DomainDemoData {
                 dailyCostMinor = metrics.grossDailyOwnershipCost?.minorUnits ?: 0,
                 netDailyCostMinor = metrics.netDailyCost?.minorUnits ?: 0,
                 costPerUseMinor = metrics.netCostPerUse?.minorUnits ?: 0,
+                categoryLabel = categoryLabel(asset.categoryId.value),
+                status = asset.status,
+                purchasedOn = asset.purchasedOn,
+                warrantyEndsOn = asset.warrantyEndsOn,
+                warrantyDaysRemaining = warrantyRemaining,
+                maintenanceTotalMinor = maintenanceTotalMinor,
+                maintenanceCount = assetMaintenance.size,
+                maintenanceItems = assetMaintenance
+                    .sortedByDescending { it.occurredOn }
+                    .map { cost ->
+                        com.hengji.app.model.DemoMaintenanceItem(
+                            id = cost.id.value,
+                            occurredOn = cost.occurredOn,
+                            amountMinor = cost.amount.minorUnits,
+                            currencyCode = cost.amount.currency.value,
+                            description = cost.description,
+                        )
+                    },
             )
         }
     }
@@ -151,9 +190,8 @@ internal object DomainDemoData {
         nowEpochMillis: Long,
     ): PersonalInsightComputation {
         val estimates = estimates(snapshot, asOf)
-        val currentPeriodStart = startOfMonth(asOf)
-        val nextPeriodStart = shiftMonth(currentPeriodStart, 1)
-        val previousPeriodStart = shiftMonth(currentPeriodStart, -1)
+        val calendarPeriodStart = startOfMonth(asOf)
+        val calendarNextPeriodStart = shiftMonth(calendarPeriodStart, 1)
         val knownTypes = enumValues<InsightType>().associateBy(InsightType::name)
         val storedPreferences = snapshot.insightPreferences
         val preferences = InsightPreferences(
@@ -165,36 +203,68 @@ internal object DomainDemoData {
                 knownTypes[typeName]?.let { type -> key to type }
             }.toMap(),
         )
+        val cnyTransactions = snapshot.transactions.filter { !it.isDeleted && it.amount.currency == DemoLedger.cny }
+        val hasCurrentCalendarMonthCny = cnyTransactions.any {
+            it.bookedOn >= calendarPeriodStart && it.bookedOn < calendarNextPeriodStart
+        }
+        val latestHistoricalCnyDate = if (!hasCurrentCalendarMonthCny && cnyTransactions.isNotEmpty()) {
+            cnyTransactions.filter { it.bookedOn <= asOf }.maxOfOrNull { it.bookedOn }
+                ?: cnyTransactions.maxOf { it.bookedOn }
+        } else {
+            null
+        }
+        val currentPeriodStart = latestHistoricalCnyDate?.let(::startOfMonth) ?: calendarPeriodStart
+        val nextPeriodStart = shiftMonth(currentPeriodStart, 1)
+        val previousPeriodStart = shiftMonth(currentPeriodStart, -1)
+        val isHistoricalAnchor = currentPeriodStart != calendarPeriodStart
+        val foreignCounts = snapshot.transactions
+            .filter { !it.isDeleted && it.amount.currency != DemoLedger.cny }
+            .groupingBy { it.amount.currency.value }
+            .eachCount()
         val profile = PersonalInsightProfileBuilder.build(
-            transactions = snapshot.transactions,
+            transactions = cnyTransactions,
             asOf = asOf,
             preferences = preferences,
         )
+        val cnyAssets = snapshot.assets.filter { it.purchasePrice.currency == DemoLedger.cny }
         val rankedInsights = InsightEngine().generate(
             snapshot = InsightSnapshot(
                 asOf = asOf,
                 currency = DemoLedger.cny,
                 currentPeriod = DateRange(currentPeriodStart, nextPeriodStart),
                 previousPeriod = DateRange(previousPeriodStart, currentPeriodStart),
-                transactions = snapshot.transactions,
-                assets = snapshot.assets,
-                maintenanceCosts = snapshot.maintenanceCosts,
+                transactions = cnyTransactions,
+                assets = cnyAssets,
+                maintenanceCosts = snapshot.maintenanceCosts.filter { it.amount.currency == DemoLedger.cny },
                 usageEvents = snapshot.usageEvents,
                 marketEstimates = estimates,
-                marketQuotes = snapshot.marketQuotes,
-                budgets = storedPreferences.monthlyBudgetMinor?.let { budgetMinor ->
-                    listOf(
-                        Budget(
-                            id = "monthly",
-                            period = DateRange(currentPeriodStart, nextPeriodStart),
-                            amount = com.hengji.domain.Money(budgetMinor, DemoLedger.cny),
-                        ),
-                    )
-                }.orEmpty(),
+                marketQuotes = snapshot.marketQuotes.filter { it.price.currency == DemoLedger.cny },
+                budgets = if (isHistoricalAnchor) {
+                    emptyList()
+                } else {
+                    storedPreferences.monthlyBudgetMinor?.let { budgetMinor ->
+                        listOf(
+                            Budget(
+                                id = "monthly",
+                                period = DateRange(currentPeriodStart, nextPeriodStart),
+                                amount = Money(budgetMinor, DemoLedger.cny),
+                            ),
+                        )
+                    }.orEmpty()
+                },
             ),
             preferences = preferences,
             nowEpochMillis = nowEpochMillis,
         ).let(::retainPriceTargetInsights)
+        val detectedSubscriptions = buildDetectedSubscriptions(cnyTransactions)
+        val localSnapshot = buildLocalFinanceSnapshot(
+            cnyTransactions = cnyTransactions,
+            foreignCounts = foreignCounts,
+            currentPeriodStart = currentPeriodStart,
+            nextPeriodStart = nextPeriodStart,
+            asOf = asOf,
+            isHistoricalAnchor = isHistoricalAnchor,
+        )
         val eligibleInsights = rankedInsights.takeIf { profile.firstAnalysisEligible }.orEmpty()
         val learningPercent = if (profile.firstAnalysisEligible) {
             profile.confidenceBasisPoints / 100
@@ -211,6 +281,8 @@ internal object DomainDemoData {
             observedExpenseMonthCount = profile.observedExpenseMonthCount,
             firstAnalysisEligible = profile.firstAnalysisEligible,
             daysUntilFirstAnalysis = (FIRST_PERSONAL_ANALYSIS_DAYS - profile.observedDays).coerceAtLeast(0),
+            detectedSubscriptions = detectedSubscriptions,
+            localFinanceSnapshot = localSnapshot,
         )
         return PersonalInsightComputation(
             feed = feed,
@@ -280,6 +352,131 @@ internal object DomainDemoData {
                     else -> "当前先依据 ${it.activeTransactionCount} 笔记录建立个人基线。"
                 }
             },
+            actionCode = insight.action.code,
+            actionTargetId = insight.action.targetId,
+        )
+    }
+
+    private fun buildDetectedSubscriptions(transactions: List<Transaction>): List<DetectedSubscriptionItem> =
+        SubscriptionDetector.detect(transactions, DemoLedger.cny).map { candidate ->
+            val typical = candidate.typicalAmount.minorUnits
+            val monthly = when (candidate.cadence) {
+                SubscriptionCadence.WEEKLY -> ExactMath.multiplyDivideRounded(typical, 52L, 12L, MoneyRounding.HALF_AWAY_FROM_ZERO)
+                SubscriptionCadence.MONTHLY -> typical
+                SubscriptionCadence.QUARTERLY -> ExactMath.multiplyDivideRounded(typical, 1L, 3L, MoneyRounding.HALF_AWAY_FROM_ZERO)
+                SubscriptionCadence.YEARLY -> ExactMath.multiplyDivideRounded(typical, 1L, 12L, MoneyRounding.HALF_AWAY_FROM_ZERO)
+            }
+            val annual = when (candidate.cadence) {
+                SubscriptionCadence.WEEKLY -> ExactMath.multiply(typical, 52L)
+                SubscriptionCadence.MONTHLY -> ExactMath.multiply(typical, 12L)
+                SubscriptionCadence.QUARTERLY -> ExactMath.multiply(typical, 4L)
+                SubscriptionCadence.YEARLY -> typical
+            }
+            val cadenceLabel = when (candidate.cadence) {
+                SubscriptionCadence.WEEKLY -> "每周"
+                SubscriptionCadence.MONTHLY -> "每月"
+                SubscriptionCadence.QUARTERLY -> "每季"
+                SubscriptionCadence.YEARLY -> "每年"
+            }
+            DetectedSubscriptionItem(
+                merchantName = candidate.merchant.displayName,
+                cadenceLabel = cadenceLabel,
+                typicalAmountMinor = typical,
+                monthlyEquivalentMinor = monthly,
+                annualEquivalentMinor = annual,
+                paymentCount = candidate.paymentCount,
+                nextExpectedLabel = "${candidate.nextExpectedOn.month.ordinal + 1} 月 ${candidate.nextExpectedOn.day} 日",
+            )
+        }
+
+    private fun buildLocalFinanceSnapshot(
+        cnyTransactions: List<Transaction>,
+        foreignCounts: Map<String, Int>,
+        currentPeriodStart: LocalDate,
+        nextPeriodStart: LocalDate,
+        asOf: LocalDate,
+        isHistoricalAnchor: Boolean = false,
+    ): LocalFinanceSnapshot? {
+        if (cnyTransactions.isEmpty() && foreignCounts.isEmpty()) return null
+        val currentRange = DateRange(currentPeriodStart, nextPeriodStart)
+        val currentMonthRows = cnyTransactions.filter { it.bookedOn in currentRange }
+        val monthSpend = currentMonthRows
+            .filter { it.kind != TransactionKind.INCOME }
+            .fold(0L) { acc, tx ->
+                val contribution = if (tx.kind == TransactionKind.REFUND) -tx.amount.minorUnits else tx.amount.minorUnits
+                ExactMath.add(acc, contribution)
+            }
+            .coerceAtLeast(0L)
+        val monthIncome = currentMonthRows
+            .filter { it.kind == TransactionKind.INCOME }
+            .fold(0L) { acc, tx -> ExactMath.add(acc, tx.amount.minorUnits) }
+        val savingsRateBp = if (monthIncome > 0L) {
+            ExactMath.multiplyDivideRounded(
+                ExactMath.subtract(monthIncome, monthSpend),
+                10_000L,
+                monthIncome,
+                MoneyRounding.HALF_AWAY_FROM_ZERO,
+            )
+        } else {
+            null
+        }
+        val activePeriodDays = if (isHistoricalAnchor) {
+            currentMonthRows.maxOfOrNull { it.bookedOn.day.toLong() }
+                ?: (nextPeriodStart.toEpochDays() - currentPeriodStart.toEpochDays())
+        } else {
+            asOf.day.toLong()
+        }.coerceAtLeast(1L)
+        val dailyAvg = ExactMath.multiplyDivideRounded(
+            monthSpend,
+            1L,
+            activePeriodDays,
+            MoneyRounding.HALF_AWAY_FROM_ZERO,
+        )
+        val trend = (-5..0).map { offset ->
+            val monthStart = shiftMonth(currentPeriodStart, offset)
+            val monthEnd = shiftMonth(monthStart, 1)
+            val range = DateRange(monthStart, monthEnd)
+            val rows = cnyTransactions.filter { it.bookedOn in range }
+            val mSpend = rows
+                .filter { it.kind != TransactionKind.INCOME }
+                .fold(0L) { acc, tx ->
+                    ExactMath.add(acc, if (tx.kind == TransactionKind.REFUND) -tx.amount.minorUnits else tx.amount.minorUnits)
+                }
+                .coerceAtLeast(0L)
+            val mIncome = rows
+                .filter { it.kind == TransactionKind.INCOME }
+                .fold(0L) { acc, tx -> ExactMath.add(acc, tx.amount.minorUnits) }
+            MonthlyCashflowPoint(
+                monthLabel = "${monthStart.month.ordinal + 1}月",
+                spendMinor = mSpend,
+                incomeMinor = mIncome,
+            )
+        }
+        val topMerchants = SpendingMetrics.merchantConcentration(
+            transactions = cnyTransactions,
+            period = currentRange,
+            currency = DemoLedger.cny,
+        ).filter { it.netSpend.minorUnits > 0 }.take(3).map {
+            TopMerchantSpend(
+                merchantName = it.merchant.displayName,
+                netSpendMinor = it.netSpend.minorUnits,
+                transactionCount = it.transactionCount,
+            )
+        }
+        return LocalFinanceSnapshot(
+            activeCnyTransactionCount = cnyTransactions.size,
+            currentMonthSpendMinor = monthSpend,
+            currentMonthIncomeMinor = monthIncome,
+            savingsRateBasisPoints = savingsRateBp,
+            dailyAverageSpendMinor = dailyAvg,
+            sixMonthTrend = trend,
+            topMerchants = topMerchants,
+            foreignCurrencyCounts = foreignCounts,
+            referencePeriodLabel = if (isHistoricalAnchor) {
+                "${currentPeriodStart.year} 年 ${currentPeriodStart.month.ordinal + 1} 月"
+            } else {
+                null
+            },
         )
     }
 
@@ -294,15 +491,34 @@ internal object DomainDemoData {
     private fun codeLabel(code: String): String = when (code) {
         "category.share" -> "品类占比"
         "category.net_spend" -> "品类净支出"
+        "budget.pace" -> "预算进度"
+        "budget.projected" -> "预计本期支出"
+        "budget.limit" -> "月预算上限"
+        "spending.change" -> "支出变化"
+        "spending.delta" -> "支出增幅"
+        "spending.previous" -> "上期净支出"
         "merchant.share" -> "商户占比"
         "merchant.net_spend" -> "商户净支出"
         "merchant.transactions" -> "交易笔数"
+        "expense.multiple" -> "中位数倍数"
+        "expense.amount" -> "单笔金额"
+        "expense.median" -> "同期中位数"
+        "duplicate.count" -> "重复笔数"
+        "duplicate.amount" -> "单笔金额"
+        "subscription.payment_count" -> "扣款次数"
+        "subscription.interval" -> "平均间隔"
+        "subscription.typical_amount" -> "常见扣款额"
+        "asset.owned_days" -> "持有天数"
+        "asset.uses_per_30_days" -> "每 30 天使用"
+        "asset.net_cost" -> "净持有成本"
+        "asset.residual_value" -> "参考残值"
         "asset.usage" -> "使用次数"
         "asset.net_daily_cost" -> "日均净成本"
         "asset.market_median" -> "可信报价中位数"
         "asset.accepted_quote_count" -> "有效报价数"
         "asset.newest_quote_age" -> "最新报价距今"
         "asset.estimate_source" -> "报价来源"
+        "asset.sale_target" -> "出售目标价"
         else -> code.substringAfterLast('.').replace('_', ' ')
     }
 
@@ -313,13 +529,7 @@ internal object DomainDemoData {
         else -> value
     }
 
-    private fun categoryLabel(id: String): String = when (id) {
-        "dining" -> "餐饮"
-        "digital" -> "数码"
-        "transport" -> "交通"
-        "home" -> "居家"
-        else -> "其他"
-    }
+    private fun categoryLabel(id: String): String = HengjiCategories.labelForId(id)
 
     private fun sourceLabel(source: TransactionSource): String = when (source) {
         TransactionSource.MANUAL -> "手动记录 · 本机"

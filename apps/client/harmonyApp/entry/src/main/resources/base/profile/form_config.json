@@ -1,0 +1,24 @@
+{
+  "forms": [
+    {
+      "name": "hengji_quick_card",
+      "displayName": "$string:quick_card_title",
+      "description": "$string:quick_card_desc",
+      "src": "./ets/widget/pages/HengjiQuickCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDynamic": true,
+      "isDefault": true,
+      "updateEnabled": false,
+      "formConfigAbility": "ability://EntryAbility",
+      "supportDimensions": [
+        "2*2",
+        "2*4"
+      ],
+      "defaultDimension": "2*2"
+    }
+  ]
+}

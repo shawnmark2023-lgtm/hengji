@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "恒迹"
+    },
+    {
+      "name": "module_desc",
+      "value": "恒迹本机记账、物品生命周期与隐私洞察模块"
+    },
+    {
+      "name": "entry_ability_desc",
+      "value": "恒迹主入口（仅本机加密留存，不联网、无账户）"
+    },
+    {
+      "name": "form_ability_label",
+      "value": "恒迹快捷记账卡片"
+    },
+    {
+      "name": "form_ability_desc",
+      "value": "一键打开恒迹记一笔确认页，不泄露账单明文"
+    },
+    {
+      "name": "quick_card_title",
+      "value": "恒迹快捷记一笔"
+    },
+    {
+      "name": "quick_card_desc",
+      "value": "点按直接打开本机记一笔窗口，全程零网络权限"
+    }
+  ]
+}

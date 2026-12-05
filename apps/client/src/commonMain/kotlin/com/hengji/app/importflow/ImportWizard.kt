@@ -166,13 +166,32 @@ private fun WizardHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (state.step == ImportWizardStep.Result) {
-            TextButton(
-                onClick = { onEvent(ImportFlowEvent.ResetRequested) },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("导入另一份")
+        when (state.step) {
+            ImportWizardStep.Mapping -> if (state.canPreview) {
+                FilledTonalButton(
+                    onClick = { onEvent(ImportFlowEvent.PreviewRequested) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text("下一步")
+                }
             }
+            ImportWizardStep.Preview -> if (state.canConfirm) {
+                FilledTonalButton(
+                    onClick = { onEvent(ImportFlowEvent.ConfirmationRequested) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text("下一步 (${state.selectedCount})")
+                }
+            }
+            ImportWizardStep.Result -> {
+                TextButton(
+                    onClick = { onEvent(ImportFlowEvent.ResetRequested) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("导入另一份")
+                }
+            }
+            else -> Unit
         }
     }
 }
@@ -351,7 +370,7 @@ private fun SourceStep(
         item {
             SourceCard(
                 title = "CSV 沙箱样例",
-                supporting = "内置 8 条虚构记录，适合体验字段映射与去重",
+                supporting = "内置 3 条虚构记录，适合体验字段映射与去重",
                 badge = "沙箱 · 非生产数据",
                 enabled = !state.isBusy,
                 selected = state.source == ImportSource.CsvSandboxSample,

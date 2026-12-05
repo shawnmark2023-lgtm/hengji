@@ -1,0 +1,26 @@
+{
+  "easyGoVersion": "1.0",
+  "client": "com.hengji.app",
+  "logicEntities": [
+    {
+      "head": {
+        "function": "magicwindow",
+        "required": "true"
+      },
+      "body": {
+        "mode": "1",
+        "ability": "adaptive",
+        "defaultDualActivities": {
+          "mainPages": "com.hengji.app.MainActivity",
+          "relatedPage": "com.hengji.app.MainActivity"
+        },
+        "Windows": [
+          {
+            "name": "com.hengji.app.MainActivity",
+            "defaultFullScreen": true
+          }
+        ]
+      }
+    }
+  ]
+}

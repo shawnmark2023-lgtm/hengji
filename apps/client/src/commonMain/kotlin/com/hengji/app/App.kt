@@ -1,19 +1,29 @@
 package com.hengji.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -65,8 +75,11 @@ import com.hengji.app.application.UserDocumentPurpose
 import com.hengji.app.application.UserImportDocumentPicker
 import com.hengji.app.application.UserLocalCapturePicker
 import com.hengji.app.application.LedgerExportWriter
+import com.hengji.app.application.LocalCategorySuggester
+import com.hengji.app.application.MoneyInputSanitizer
 import com.hengji.app.application.PreviewOnlyLedgerExportWriter
 import com.hengji.app.application.QuickEntryRequest
+import com.hengji.app.application.QuickEntryTextParser
 import com.hengji.app.application.PriceNotificationControl
 import com.hengji.app.application.shouldReduceMotion
 import com.hengji.app.application.shouldDisplay
@@ -75,7 +88,9 @@ import com.hengji.app.importflow.ImportDocumentFormat
 import com.hengji.app.importflow.ImportFlowEvent
 import com.hengji.app.importflow.ImportSource
 import com.hengji.app.importflow.LocalCaptureMode
+import com.hengji.app.model.DemoTransaction
 import com.hengji.app.model.DomainDemoData
+import com.hengji.app.model.HengjiCategories
 import com.hengji.app.model.currencyDisplayPrefix
 import com.hengji.app.model.formatMoney
 import com.hengji.app.model.parseMoneyToMinor
@@ -85,7 +100,9 @@ import com.hengji.app.model.toPersonalAnalysisRecord
 import com.hengji.app.navigation.AppDestination
 import com.hengji.app.theme.HengjiTheme
 import com.hengji.app.theme.HengjiSpacing
+import com.hengji.app.theme.HengjiTokens
 import com.hengji.app.ui.AdaptiveAppShell
+import com.hengji.app.ui.WindowFoldPosture
 import com.hengji.app.ui.screens.AssetsScreen
 import com.hengji.app.ui.screens.InsightsScreen
 import com.hengji.app.ui.screens.LedgerScreen
@@ -102,9 +119,12 @@ import com.hengji.data.MAX_MONTHLY_BUDGET_MINOR
 import com.hengji.data.PersistentLedgerRepository
 import com.hengji.domain.AssetId
 import com.hengji.domain.Asset
+import com.hengji.domain.AssetStatus
 import com.hengji.domain.CategoryId
 import com.hengji.domain.CurrencyCode
 import com.hengji.domain.ItemCondition
+import com.hengji.domain.MaintenanceCost
+import com.hengji.domain.MaintenanceCostId
 import com.hengji.domain.Merchant
 import com.hengji.domain.Money
 import com.hengji.domain.Transaction
@@ -161,6 +181,7 @@ fun HengjiApp(
     quickEntryShortcutStatus: String? = null,
     priceNotificationControl: PriceNotificationControl? = null,
     systemReduceMotion: Boolean = false,
+    foldPosture: WindowFoldPosture? = null,
     personalInsightModelProvider: PersonalInsightModelProvider? = null,
 ) {
     val gateway = remember(repository) { PersistentAppLedgerGateway(repository) }
@@ -175,6 +196,7 @@ fun HengjiApp(
         quickEntryShortcutStatus,
         priceNotificationControl,
         systemReduceMotion = systemReduceMotion,
+        foldPosture = foldPosture,
         personalInsightModelProvider = personalInsightModelProvider,
     )
 }
@@ -191,6 +213,7 @@ fun HengjiApp(
     quickEntryShortcutStatus: String? = null,
     priceNotificationControl: PriceNotificationControl? = null,
     systemReduceMotion: Boolean = false,
+    foldPosture: WindowFoldPosture? = null,
     personalInsightModelProvider: PersonalInsightModelProvider? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(AppDestination.Overview) }
@@ -204,6 +227,17 @@ fun HengjiApp(
     var showFirstRunGuideAgain by rememberSaveable { mutableStateOf(false) }
     var firstRunGuideDismissedThisSession by rememberSaveable { mutableStateOf(false) }
     var editingTransactionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var refundTargetTransaction by remember { mutableStateOf<DemoTransaction?>(null) }
+    var editingAssetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var maintenanceAssetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedAssetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var assetFocusNonce by remember { mutableStateOf(0) }
+    var ledgerCategoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerSearchQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerMonthFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerFilterNonce by remember { mutableStateOf(0) }
+    var lastExportLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var actionToastMessage by remember { mutableStateOf<String?>(null) }
     var transactionPendingDeletionId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransactionUndo by remember { mutableStateOf<PendingTransactionUndo?>(null) }
     var exportPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -218,6 +252,10 @@ fun HengjiApp(
     var insightModelResult by remember { mutableStateOf<PersonalInsightGenerationResult.Generated?>(null) }
     var insightModelBusy by remember { mutableStateOf(false) }
     var insightModelStatus by remember { mutableStateOf<String?>(null) }
+    var lastSavedAnalysisCreatedAtMillis by remember { mutableStateOf<Long?>(null) }
+    var lastSavedAnalysisElapsedLabel by remember { mutableStateOf<String?>(null) }
+    var manualAnalysisNonce by remember { mutableStateOf(0) }
+    var handledManualNonce by remember { mutableStateOf(0) }
     var quickEntryMerchant by rememberSaveable { mutableStateOf("") }
     var quickEntryAmountMinor by rememberSaveable { mutableStateOf<Long?>(null) }
     var quickEntryCategory by rememberSaveable { mutableStateOf("其他") }
@@ -271,6 +309,14 @@ fun HengjiApp(
         showAddTransaction = true
     }
 
+    LaunchedEffect(actionToastMessage) {
+        val currentToast = actionToastMessage ?: return@LaunchedEffect
+        delay(3_200L)
+        if (actionToastMessage == currentToast) {
+            actionToastMessage = null
+        }
+    }
+
     LaunchedEffect(pendingTransactionUndo) {
         val pending = pendingTransactionUndo ?: return@LaunchedEffect
         val remainingMillis =
@@ -319,14 +365,14 @@ fun HengjiApp(
                     }
                     TransactionDeletionResult.Rejected -> {
                         transactionPendingDeletionId = null
-                        storageError = "删除未完成：记录已变化或存在关联退款。请刷新后再试。"
+                        storageError = "这笔消费已有退款记录关联，请先删除对应的退款记录后再删原账单（若记录已不在账本，请刷新后重试）。"
                     }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 transactionPendingDeletionId = null
-                storageError = "删除未完成：记录已变化或存在关联退款。"
+                storageError = "这笔消费已有退款记录关联，请先删除对应的退款记录后再删原账单。"
             } finally {
                 storageBusy = false
             }
@@ -431,7 +477,7 @@ fun HengjiApp(
             .filter { !it.isDeleted && it.kind != TransactionKind.REFUND && it.merchant != null }
             .sortedByDescending { it.bookedOn }
             .distinctBy { "${it.kind}:${it.merchant?.normalizedName}" }
-            .take(3)
+            .take(5)
             .map { transaction ->
                 QuickEntryPreset(
                     merchant = requireNotNull(transaction.merchant).displayName,
@@ -452,15 +498,17 @@ fun HengjiApp(
         personalAiEnabled,
         personalInsightModelProvider,
         savedAnalysis?.createdAtEpochMillis,
+        manualAnalysisNonce,
     ) {
-        insightModelResult = null
         if (!insightModelConsent.enabled) {
+            insightModelResult = null
             insightModelStatus = "智能分析已关闭；不会加载模型，记账和账单仍可正常使用。"
             insightModelBusy = false
             return@LaunchedEffect
         }
         val request = insightModelRequest
         if (request == null) {
+            insightModelResult = null
             insightModelStatus = if (localInsightFeed.firstAnalysisEligible) {
                 "这期没有足够可靠的重点，恒迹不会为了显得聪明而编造结论。"
             } else {
@@ -469,17 +517,33 @@ fun HengjiApp(
             insightModelBusy = false
             return@LaunchedEffect
         }
-        val analysisDue = savedAnalysis == null ||
+        val manualRequested = manualAnalysisNonce > handledManualNonce
+        handledManualNonce = manualAnalysisNonce
+        val analysisDue = manualRequested ||
+            savedAnalysis == null ||
             nowEpochMillis - savedAnalysis.createdAtEpochMillis >= PERSONAL_ANALYSIS_INTERVAL_MILLIS
         if (!analysisDue) {
-            insightModelStatus = "已显示最近一次专属分析；满一个月后会结合新记录和反馈再次分析。"
+            val savedJustNow = savedAnalysis.createdAtEpochMillis == lastSavedAnalysisCreatedAtMillis &&
+                lastSavedAnalysisElapsedLabel != null
+            if (!savedJustNow) {
+                insightModelResult = null
+            }
+            insightModelStatus = if (savedJustNow) {
+                "专属分析已保存在本机（耗时 $lastSavedAnalysisElapsedLabel 秒）；以后会结合新记录和你的反馈继续学习。"
+            } else {
+                "已显示最近一次专属分析；满一个月后会结合新记录和反馈再次分析，也可随时手动重新分析。"
+            }
             return@LaunchedEffect
         }
+        insightModelResult = null
         insightModelBusy = true
+        val startedAtMillis = Clock.System.now().toEpochMilliseconds()
         val result = PersonalInsightModelOrchestrator(personalInsightModelProvider).generate(
             consent = insightModelConsent,
             request = request,
         )
+        val elapsedMillis = (Clock.System.now().toEpochMilliseconds() - startedAtMillis).coerceAtLeast(1L)
+        val elapsedLabel = formatSecondsTenths(elapsedMillis)
         when (result) {
             is PersonalInsightGenerationResult.Generated -> {
                 insightModelResult = result
@@ -489,7 +553,12 @@ fun HengjiApp(
                     currentPreferences.personalAnalysisHistory +
                         result.toPersonalAnalysisRecord(createdAt)
                     ).takeLast(12)
+                val previousSavedAt = lastSavedAnalysisCreatedAtMillis
+                val previousElapsed = lastSavedAnalysisElapsedLabel
                 try {
+                    lastSavedAnalysisCreatedAtMillis = createdAt
+                    lastSavedAnalysisElapsedLabel = elapsedLabel
+                    insightModelStatus = "专属分析已保存在本机（耗时 $elapsedLabel 秒）；以后会结合新记录和你的反馈继续学习。"
                     gateway.saveInsightPreferences(
                         currentPreferences.copy(
                             updatedAtEpochMillis = createdAt,
@@ -497,24 +566,31 @@ fun HengjiApp(
                         ),
                     )
                     snapshot = gateway.snapshot()
-                    insightModelStatus = "专属分析已保存在本机；以后会结合新记录和你的反馈继续学习。"
                 } catch (error: CancellationException) {
+                    lastSavedAnalysisCreatedAtMillis = previousSavedAt
+                    lastSavedAnalysisElapsedLabel = previousElapsed
                     throw error
                 } catch (_: Exception) {
-                    insightModelStatus = "分析已生成，但没有成功保存；账本数据没有改变。"
+                    lastSavedAnalysisCreatedAtMillis = previousSavedAt
+                    lastSavedAnalysisElapsedLabel = previousElapsed
+                    insightModelStatus = "分析已生成（耗时 $elapsedLabel 秒），但没有成功保存；账本数据没有改变。"
                 }
             }
             is PersonalInsightGenerationResult.LocalFallback -> {
                 insightModelStatus = when (result.reason) {
                     "model-provider-unavailable" -> "内置模型不可用，已安全回退；请重新安装完整应用包。"
                     "model-provider-not-privacy-reviewed" -> "模型未通过隐私评审，本次不会生成智能建议。"
-                    else -> "模型本次未通过本机校验，已改为显示经过验证的普通建议。"
+                    else -> "模型本次未通过本机校验（${result.reason}），已改为显示经过验证的普通建议。"
                 }
             }
         }
         insightModelBusy = false
     }
-    val displayedModelResult = insightModelResult ?: savedAnalysis?.toGeneratedModelResult()
+    val displayedModelResult = if (personalAiEnabled) {
+        insightModelResult ?: savedAnalysis?.toGeneratedModelResult()
+    } else {
+        null
+    }
     val insightFeed = remember(localInsightFeed, displayedModelResult) {
         localInsightFeed.withModelResult(displayedModelResult)
     }
@@ -522,7 +598,19 @@ fun HengjiApp(
 
     HengjiTheme(darkTheme = darkTheme) {
         Surface(color = MaterialTheme.colorScheme.background) {
-            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val effectiveWidth = maxWidth / fontScale
+                val effectiveHeight = maxHeight / fontScale
+                val validDualPane = foldPosture != null &&
+                    foldPosture.isSeparating &&
+                    foldPosture.hingeLeft >= 280.dp &&
+                    (maxWidth - foldPosture.hingeRight) >= 280.dp
+                val usesBottomDock = !validDualPane &&
+                    !(effectiveHeight < 480.dp && effectiveWidth >= 480.dp) &&
+                    effectiveWidth < 600.dp
+                val overlayBottomPadding = if (usesBottomDock) 96.dp else HengjiSpacing.lg
+                val overlayStartPadding = if (validDualPane) foldPosture.hingeRight + HengjiSpacing.md else HengjiSpacing.lg
                 AdaptiveAppShell(
                     destination = destination,
                     paneTitle = if (showImportWizard) "导入账单" else destination.label,
@@ -532,6 +620,8 @@ fun HengjiApp(
                     },
                     onAddTransaction = { showAddTransaction = true },
                     allowPageSwipe = !showImportWizard,
+                    reduceMotion = reduceMotion,
+                    foldPosture = foldPosture,
                 ) { page ->
                     if (showImportWizard) {
                         ImportWizard(
@@ -550,6 +640,38 @@ fun HengjiApp(
                         onOpenImport = { showImportWizard = true },
                         onOpenLedger = { destination = AppDestination.Ledger },
                         onOpenInsights = { destination = AppDestination.Insights },
+                        onEditTransaction = { editingTransactionId = it },
+                        onOpenAssets = { destination = AppDestination.Assets },
+                        onLoadDemoLedger = {
+                            mutate {
+                                val completedAt = currentSnapshot.insightPreferences.onboardingCompletedAtEpochMillis
+                                    ?: Clock.System.now().toEpochMilliseconds()
+                                val baseDemo = DomainDemoData.initialSnapshot
+                                val latestDemoDate = baseDemo.transactions.maxOfOrNull { it.bookedOn } ?: today
+                                val shiftDays = today.toEpochDays() - latestDemoDate.toEpochDays()
+                                val shiftedDemoTransactions = baseDemo.transactions.map { tx ->
+                                    tx.copy(
+                                        bookedOn = LocalDate.fromEpochDays(tx.bookedOn.toEpochDays() + shiftDays),
+                                    )
+                                }
+                                val demoSnapshot = baseDemo.copy(
+                                    transactions = shiftedDemoTransactions,
+                                    insightPreferences = baseDemo.insightPreferences.copy(
+                                        onboardingCompletedAtEpochMillis = completedAt,
+                                    ),
+                                )
+                                gateway.replaceWith(demoSnapshot)
+                                actionToastMessage = "已载入演示账本，可随时在设置中清除"
+                            }
+                        },
+                        reduceMotion = reduceMotion,
+                        onSelectCategory = { category, monthKey ->
+                            ledgerCategoryFilter = category
+                            ledgerSearchQuery = null
+                            ledgerMonthFilter = monthKey
+                            ledgerFilterNonce += 1
+                            destination = AppDestination.Ledger
+                        },
                         monthlyBudgetMinor = currentSnapshot.insightPreferences.monthlyBudgetMinor,
                         onEditMonthlyBudget = { showMonthlyBudgetDialog = true },
                     )
@@ -558,11 +680,18 @@ fun HengjiApp(
                         onAddTransaction = { showAddTransaction = true },
                         onEditTransaction = { editingTransactionId = it },
                         onDeleteTransaction = { transactionPendingDeletionId = it },
+                        onCreateLinkedRefund = { refundTargetTransaction = it },
                         onOpenImport = { showImportWizard = true },
+                        initialCategoryFilter = ledgerCategoryFilter,
+                        initialSearchQuery = ledgerSearchQuery,
+                        initialMonthFilter = ledgerMonthFilter,
+                        filterNonce = ledgerFilterNonce,
                     )
                     AppDestination.Assets -> AssetsScreen(
                         assets = assets,
                         onAddAsset = { showAddAsset = true },
+                        onEditAsset = { editingAssetId = it },
+                        onAddMaintenanceCost = { maintenanceAssetId = it },
                         onAddManualQuote = { manualQuoteAssetId = it },
                         onSaleTargetChange = { assetId, targetPriceMinor ->
                             mutate {
@@ -588,6 +717,8 @@ fun HengjiApp(
                                 )
                             }
                         },
+                        focusedAssetId = focusedAssetId,
+                        focusNonce = assetFocusNonce,
                     )
                     AppDestination.Insights -> InsightsScreen(
                         feed = insightFeed,
@@ -599,6 +730,69 @@ fun HengjiApp(
                         modelConsentEnabled = insightModelConsent.enabled,
                         modelBusy = insightModelBusy,
                         modelStatusMessage = insightModelStatus,
+                        onTriggerAnalysis = {
+                            if (!insightModelBusy && insightModelConsent.enabled && localInsightFeed.firstAnalysisEligible) {
+                                manualAnalysisNonce += 1
+                            }
+                        },
+                        onExecuteAction = { insight ->
+                            when (insight.actionCode) {
+                                "asset.review_sale", "asset.add_usage_or_plan" -> {
+                                    val targetId = insight.actionTargetId
+                                    if (!targetId.isNullOrBlank()) {
+                                        focusedAssetId = targetId
+                                        assetFocusNonce += 1
+                                    }
+                                    destination = AppDestination.Assets
+                                }
+                                "transactions.filter_category" -> {
+                                    ledgerCategoryFilter = HengjiCategories.labelForId(insight.actionTargetId.orEmpty())
+                                    ledgerSearchQuery = null
+                                    ledgerMonthFilter = null
+                                    ledgerFilterNonce += 1
+                                    destination = AppDestination.Ledger
+                                }
+                                "transactions.filter_merchant" -> {
+                                    ledgerCategoryFilter = null
+                                    ledgerSearchQuery = insight.actionTargetId
+                                    ledgerMonthFilter = null
+                                    ledgerFilterNonce += 1
+                                    destination = AppDestination.Ledger
+                                }
+                                "subscription.confirm" -> {
+                                    ledgerCategoryFilter = null
+                                    ledgerSearchQuery = insight.actionTargetId
+                                        ?.substringBefore(":")
+                                        ?.takeIf { it.isNotBlank() }
+                                    ledgerMonthFilter = null
+                                    ledgerFilterNonce += 1
+                                    destination = AppDestination.Ledger
+                                }
+                                "transaction.review" -> {
+                                    val txId = insight.actionTargetId
+                                    if (!txId.isNullOrBlank() &&
+                                        currentSnapshot.transactions.any { !it.isDeleted && it.id.value == txId }
+                                    ) {
+                                        editingTransactionId = txId
+                                    } else {
+                                        destination = AppDestination.Ledger
+                                    }
+                                }
+                                "budget.review" -> {
+                                    showMonthlyBudgetDialog = true
+                                }
+                                else -> {
+                                    destination = AppDestination.Ledger
+                                }
+                            }
+                        },
+                        onInspectMerchant = { merchant ->
+                            ledgerCategoryFilter = null
+                            ledgerSearchQuery = merchant
+                            ledgerMonthFilter = null
+                            ledgerFilterNonce += 1
+                            destination = AppDestination.Ledger
+                        },
                         onModelConsentChange = { enabled ->
                             if (!enabled) {
                                 insightModelResult = null
@@ -670,6 +864,7 @@ fun HengjiApp(
                                     utf8Content = json,
                                     mediaType = "application/json",
                                 )
+                                lastExportLabel = "$today · JSON"
                                 if (location == null) {
                                     exportPreview = "JSON 数据导出" to json
                                     dataActionStatus = "已生成当前账本的 JSON 导出内容"
@@ -686,6 +881,7 @@ fun HengjiApp(
                                     utf8Content = csv,
                                     mediaType = "text/csv",
                                 )
+                                lastExportLabel = "$today · CSV"
                                 if (location == null) {
                                     exportPreview = "CSV 账单导出" to csv
                                     dataActionStatus = "已生成当前账单的 CSV 导出内容"
@@ -712,6 +908,24 @@ fun HengjiApp(
                         onClearData = { confirmClear = true },
                         onOpenImport = { showImportWizard = true },
                         onOpenFirstRunGuide = { showFirstRunGuideAgain = true },
+                        importBatches = currentSnapshot.importBatches,
+                        onRollbackImportBatch = { batchId ->
+                            mutate {
+                                val rollbackResult = gateway.rollbackImportBatch(
+                                    batchId = batchId,
+                                    rolledBackAtEpochMillis = Clock.System.now().toEpochMilliseconds(),
+                                )
+                                dataActionStatus = if (rollbackResult.alreadyRolledBack) {
+                                    "该导入批次之前已撤销"
+                                } else {
+                                    "已撤销导入批次，移除 ${rollbackResult.removedTransactionIds.size} 笔记录"
+                                }
+                            }
+                        },
+                        transactionCount = transactions.size,
+                        assetCount = assets.size,
+                        quoteCount = currentSnapshot.marketQuotes.size,
+                        lastExportLabel = lastExportLabel,
                         storageStatus = if (gateway is PersistentAppLedgerGateway) {
                             "认证加密账本已跨重启持久化 · 平台密钥保护"
                         } else {
@@ -733,9 +947,9 @@ fun HengjiApp(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(
-                                start = HengjiSpacing.lg,
+                                start = overlayStartPadding,
                                 end = HengjiSpacing.lg,
-                                bottom = 96.dp,
+                                bottom = overlayBottomPadding,
                             )
                             .semantics { liveRegion = LiveRegionMode.Assertive },
                         action = {
@@ -747,11 +961,43 @@ fun HengjiApp(
                         Text("这笔账已删除；8 秒内可撤销")
                     }
                 }
+                AnimatedVisibility(
+                    visible = actionToastMessage != null && pendingTransactionUndo == null,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(
+                            start = overlayStartPadding,
+                            end = HengjiSpacing.lg,
+                            top = HengjiSpacing.md,
+                        ),
+                    enter = if (reduceMotion) fadeIn() else fadeIn() + slideInVertically { -it / 2 },
+                    exit = if (reduceMotion) fadeOut() else fadeOut() + slideOutVertically { -it / 2 },
+                ) {
+                    actionToastMessage?.let { toastText ->
+                        val tokens = HengjiTokens.colors
+                        Surface(
+                            shape = CircleShape,
+                            color = tokens.jade,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        ) {
+                            Text(
+                                text = toastText,
+                                modifier = Modifier.padding(horizontal = HengjiSpacing.md, vertical = 10.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
             }
         }
 
         val editingTransaction = editingTransactionId?.let { id ->
             currentSnapshot.transactions.firstOrNull { it.id.value == id }
+        }
+        val editingHasLinkedRefund = editingTransaction != null && currentSnapshot.transactions.any {
+            !it.isDeleted && it.originalTransactionId == editingTransaction.id
         }
         if (showAddTransaction || editingTransaction != null) {
             AddTransactionDialog(
@@ -763,7 +1009,13 @@ fun HengjiApp(
                     ?: quickEntryCategory,
                 initialKind = editingTransaction?.kind ?: TransactionKind.EXPENSE,
                 initialBookedOn = editingTransaction?.bookedOn ?: today,
+                initialNote = editingTransaction?.note.orEmpty(),
+                initialCurrencyCode = editingTransaction?.amount?.currency?.value ?: "CNY",
+                currencyEditable = editingTransaction == null ||
+                    (editingTransaction.kind != TransactionKind.REFUND && !editingHasLinkedRefund),
+                isNewEntry = editingTransaction == null,
                 asOf = today,
+                history = transactions,
                 recentPresets = if (editingTransaction == null) recentEntryPresets else emptyList(),
                 sourceDisclosure = if (editingTransaction == null) quickEntryDisclosure else null,
                 localCaptureAvailable = editingTransaction == null && userLocalCapturePicker.isAvailable,
@@ -793,35 +1045,95 @@ fun HengjiApp(
                     quickEntryCategory = "其他"
                     quickEntryDisclosure = null
                 },
-                onAdd = { merchant, category, amountMinor, kind, bookedOn ->
+                onDuplicateAsToday = { merchant, category, amountMinor, _, _, _ ->
+                    editingTransactionId = null
+                    quickEntryMerchant = merchant
+                    quickEntryAmountMinor = amountMinor
+                    quickEntryCategory = category
+                    quickEntryDisclosure = "已按原账单预填为今日新账单，请确认后保存"
+                    showAddTransaction = true
+                },
+                onAdd = { merchant, category, amountMinor, kind, bookedOn, note, currencyCode, keepOpen ->
                     mutate {
+                        val normalizedNote = note.trim().ifBlank { null }
+                        val resolvedCurrency = CurrencyCode(currencyCode)
                         val updated = editingTransaction?.copy(
                             merchant = Merchant(merchant),
                             categoryId = CategoryId(categoryIdForLabel(category)),
-                            amount = Money(amountMinor, editingTransaction.amount.currency),
+                            amount = Money(
+                                minorUnits = amountMinor,
+                                currency = if (editingTransaction.kind == TransactionKind.REFUND || editingHasLinkedRefund) {
+                                    editingTransaction.amount.currency
+                                } else {
+                                    resolvedCurrency
+                                },
+                            ),
                             kind = if (editingTransaction.kind == TransactionKind.REFUND) {
                                 TransactionKind.REFUND
                             } else {
                                 kind
                             },
                             bookedOn = bookedOn,
+                            note = normalizedNote,
                         ) ?: Transaction(
                             id = TransactionId(generateLocalId("local", currentSnapshot.revision)),
                             kind = kind,
-                            amount = Money(amountMinor, CurrencyCode.CNY),
+                            amount = Money(amountMinor, resolvedCurrency),
                             bookedOn = bookedOn,
                             categoryId = CategoryId(categoryIdForLabel(category)),
                             merchant = Merchant(merchant),
                             source = TransactionSource.MANUAL,
+                            note = normalizedNote,
                         )
                         gateway.upsertTransaction(updated)
-                        showAddTransaction = false
-                        editingTransactionId = null
-                        quickEntryMerchant = ""
-                        quickEntryAmountMinor = null
-                        quickEntryCategory = "其他"
-                        quickEntryDisclosure = null
-                        destination = AppDestination.Ledger
+                        if (keepOpen) {
+                            quickEntryMerchant = ""
+                            quickEntryAmountMinor = null
+                            quickEntryCategory = "其他"
+                            quickEntryDisclosure = null
+                            actionToastMessage = "已保存「$merchant」，可继续记下一笔"
+                        } else {
+                            showAddTransaction = false
+                            editingTransactionId = null
+                            quickEntryMerchant = ""
+                            quickEntryAmountMinor = null
+                            quickEntryCategory = "其他"
+                            quickEntryDisclosure = null
+                            destination = AppDestination.Ledger
+                            actionToastMessage = if (editingTransaction == null) {
+                                "已记录「$merchant」"
+                            } else {
+                                "已更新「$merchant」"
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        refundTargetTransaction?.let { original ->
+            LinkedRefundDialog(
+                original = original,
+                asOf = today,
+                onDismiss = { refundTargetTransaction = null },
+                onSave = { refundMinor, bookedOn, note ->
+                    mutate {
+                        gateway.upsertTransaction(
+                            Transaction(
+                                id = TransactionId(generateLocalId("local-refund", currentSnapshot.revision)),
+                                kind = TransactionKind.REFUND,
+                                amount = Money(refundMinor, CurrencyCode(original.currencyCode)),
+                                bookedOn = bookedOn,
+                                categoryId = CategoryId(categoryIdForLabel(original.category)),
+                                merchant = Merchant(original.merchant),
+                                source = TransactionSource.MANUAL,
+                                note = note.trim().ifBlank { null },
+                                originalTransactionId = TransactionId(original.id),
+                            ),
+                        )
+                        refundTargetTransaction = null
+                        dataActionStatus = "已记录「${original.merchant}」关联退款"
+                        actionToastMessage = "已记录「${original.merchant}」关联退款"
                     }
                 },
             )
@@ -843,6 +1155,7 @@ fun HengjiApp(
                         resetting = false,
                         successMessage = if (budgetMinor == null) "月预算已清除" else "月预算已保存到本机",
                     )
+                    actionToastMessage = if (budgetMinor == null) "月预算已清除" else "月预算已更新"
                 },
             )
         }
@@ -881,17 +1194,18 @@ fun HengjiApp(
 
         if (showAddAsset) {
             AddAssetDialog(
+                asOf = today,
                 onDismiss = { showAddAsset = false },
-                onAdd = { name, category, purchaseMinor, estimatedMinor, recordExpense ->
+                onAdd = { name, category, purchaseMinor, estimatedMinor, purchasedOn, warrantyEndsOn, recordExpense ->
                     mutate {
                         val assetId = AssetId(generateLocalId("local-asset", currentSnapshot.revision))
-                        val purchasedOn = currentLocalDate()
                         val asset = Asset(
                             id = assetId,
                             name = name,
                             categoryId = CategoryId(categoryIdForLabel(category)),
                             purchasePrice = Money(purchaseMinor, CurrencyCode.CNY),
                             purchasedOn = purchasedOn,
+                            warrantyEndsOn = warrantyEndsOn,
                             currentEstimatedValue = Money(estimatedMinor ?: purchaseMinor, CurrencyCode.CNY),
                         )
                         val transaction = if (recordExpense) {
@@ -911,9 +1225,63 @@ fun HengjiApp(
                         gateway.upsertAssetWithOptionalTransaction(asset, transaction)
                         showAddAsset = false
                         destination = AppDestination.Assets
+                        actionToastMessage = "已添加物品「$name」"
                     }
                 },
             )
+        }
+
+        editingAssetId?.let { targetId ->
+            val asset = currentSnapshot.assets.firstOrNull { it.id.value == targetId }
+            if (asset != null) {
+                EditAssetDialog(
+                    asset = asset,
+                    onDismiss = { editingAssetId = null },
+                    onSave = { name, category, status, warrantyEndsOn, estimatedMinor ->
+                        mutate {
+                            gateway.upsertAsset(
+                                asset.copy(
+                                    name = name,
+                                    categoryId = CategoryId(categoryIdForLabel(category)),
+                                    status = status,
+                                    warrantyEndsOn = warrantyEndsOn,
+                                    currentEstimatedValue = estimatedMinor?.let { Money(it, asset.purchasePrice.currency) },
+                                ),
+                            )
+                            editingAssetId = null
+                            dataActionStatus = "已更新「$name」的持有状态与保修信息"
+                            actionToastMessage = "已更新「$name」"
+                        }
+                    },
+                )
+            }
+        }
+
+        maintenanceAssetId?.let { targetId ->
+            val asset = currentSnapshot.assets.firstOrNull { it.id.value == targetId }
+            if (asset != null) {
+                AddMaintenanceCostDialog(
+                    asset = asset,
+                    asOf = today,
+                    onDismiss = { maintenanceAssetId = null },
+                    onSave = { amountMinor, occurredOn, description ->
+                        mutate {
+                            gateway.addMaintenanceCost(
+                                MaintenanceCost(
+                                    id = MaintenanceCostId(generateLocalId("local-maint", currentSnapshot.revision)),
+                                    assetId = asset.id,
+                                    amount = Money(amountMinor, asset.purchasePrice.currency),
+                                    occurredOn = occurredOn,
+                                    description = description.trim().ifBlank { null },
+                                ),
+                            )
+                            maintenanceAssetId = null
+                            dataActionStatus = "已记录「${asset.name}」的维护/配件支出"
+                            actionToastMessage = "已记录「${asset.name}」维护支出"
+                        }
+                    },
+                )
+            }
         }
 
         manualQuoteAssetId?.let { assetIdValue ->
@@ -940,6 +1308,7 @@ fun HengjiApp(
                             )
                             manualQuoteAssetId = null
                             destination = AppDestination.Assets
+                            actionToastMessage = "已保存「${asset.name}」手工报价"
                         }
                     },
                 )
@@ -1042,6 +1411,7 @@ fun HengjiApp(
 private fun currentLocalDate(): LocalDate =
     Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddTransactionDialog(
     title: String,
@@ -1050,36 +1420,82 @@ private fun AddTransactionDialog(
     initialCategory: String,
     initialKind: TransactionKind,
     initialBookedOn: LocalDate,
+    initialNote: String = "",
+    initialCurrencyCode: String = "CNY",
+    currencyEditable: Boolean = true,
+    isNewEntry: Boolean = true,
     asOf: LocalDate,
+    history: List<DemoTransaction> = emptyList(),
     recentPresets: List<QuickEntryPreset> = emptyList(),
     sourceDisclosure: String? = null,
     localCaptureAvailable: Boolean = false,
     onLongScreenshot: () -> Unit = {},
     onOneClickCapture: () -> Unit = {},
+    onDuplicateAsToday: (
+        merchant: String,
+        category: String,
+        amountMinor: Long,
+        kind: TransactionKind,
+        note: String,
+        currencyCode: String,
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onDismiss: () -> Unit,
-    onAdd: (merchant: String, category: String, amountMinor: Long, kind: TransactionKind, bookedOn: LocalDate) -> Unit,
+    onAdd: (
+        merchant: String,
+        category: String,
+        amountMinor: Long,
+        kind: TransactionKind,
+        bookedOn: LocalDate,
+        note: String,
+        currencyCode: String,
+        keepOpen: Boolean,
+    ) -> Unit,
 ) {
+    var quickLine by remember { mutableStateOf("") }
+    var quickParseFeedback by remember { mutableStateOf<String?>(null) }
     var merchant by remember(initialMerchant) { mutableStateOf(initialMerchant) }
     var amount by remember(initialAmount) { mutableStateOf(initialAmount) }
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var categoryManuallyPicked by remember(initialCategory) { mutableStateOf(!isNewEntry) }
+    var autoCategoryApplied by remember { mutableStateOf(false) }
     var kind by remember(initialKind) { mutableStateOf(initialKind) }
     var bookedOnInput by remember(initialBookedOn) { mutableStateOf(initialBookedOn.toString()) }
+    var note by remember(initialNote) { mutableStateOf(initialNote) }
+    var currencyCode by remember(initialCurrencyCode) { mutableStateOf(initialCurrencyCode) }
     val amountMinor = parseMoneyToMinor(amount)
     val amountError = amount.isNotEmpty() && (amountMinor == null || amountMinor <= 0)
     val bookedOn = runCatching { LocalDate.parse(bookedOnInput) }.getOrNull()
     val dateError = bookedOnInput.isNotEmpty() && (bookedOn == null || bookedOn > asOf)
     val valid = merchant.isNotBlank() && amountMinor != null && amountMinor > 0 && bookedOn != null && bookedOn <= asOf
     val yesterday = LocalDate.fromEpochDays(asOf.toEpochDays() - 1)
+    val dayBeforeYesterday = LocalDate.fromEpochDays(asOf.toEpochDays() - 2)
+
+    fun applyQuickParse() {
+        val parsed = QuickEntryTextParser.parse(quickLine, asOf, history)
+        if (parsed == null) {
+            quickParseFeedback = "请输入包含商户或金额的短句"
+        } else {
+            if (parsed.merchant.isNotBlank()) merchant = parsed.merchant
+            parsed.amountMinor?.let { amount = minorUnitsToInput(it) }
+            bookedOnInput = parsed.bookedOn.toString()
+            kind = parsed.kind
+            category = parsed.categoryLabel
+            categoryManuallyPicked = false
+            autoCategoryApplied = parsed.categoryLabel != "其他"
+            quickParseFeedback = "已预填：${parsed.categoryLabel} · ${parsed.bookedOn}"
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = HengjiTokens.colors.cardSurface,
         title = { Text(title) },
         text = {
             androidx.compose.foundation.layout.Column(
                 modifier = Modifier
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     "无需登录，仅写入本机账本，不会上传。",
@@ -1093,18 +1509,53 @@ private fun AddTransactionDialog(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                if (initialKind == TransactionKind.REFUND) {
+                if (isNewEntry) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = quickLine,
+                            onValueChange = { quickLine = it.take(120) },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("一句话快记（如：昨天 瑞幸咖啡 19.9）") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { applyQuickParse() }),
+                        )
+                        FilledTonalButton(
+                            onClick = ::applyQuickParse,
+                            enabled = quickLine.isNotBlank(),
+                        ) {
+                            Text("解析预填")
+                        }
+                    }
+                    quickParseFeedback?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (initialKind == TransactionKind.REFUND && !isNewEntry) {
                     Text(
                         "退款记录 · 类型保持不变",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        listOf(TransactionKind.EXPENSE to "支出", TransactionKind.INCOME to "收入").forEach { item ->
+                        listOf(
+                            TransactionKind.EXPENSE to "支出",
+                            TransactionKind.INCOME to "收入",
+                            TransactionKind.REFUND to "退款",
+                        ).forEach { item ->
                             FilterChip(
                                 selected = kind == item.first,
                                 onClick = { kind = item.first },
@@ -1112,31 +1563,6 @@ private fun AddTransactionDialog(
                             )
                         }
                     }
-                }
-                if (recentPresets.isNotEmpty()) {
-                    Text("最近常用", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        recentPresets.forEach { preset ->
-                            FilterChip(
-                                selected = false,
-                                onClick = {
-                                    merchant = preset.merchant
-                                    amount = minorUnitsToInput(preset.amountMinor)
-                                    category = preset.category
-                                    kind = preset.kind
-                                },
-                                label = { Text("${preset.merchant} · ${formatMoney(preset.amountMinor)}") },
-                            )
-                        }
-                    }
-                    Text(
-                        "快捷项只会预填，仍需确认后保存。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 if (localCaptureAvailable) {
                     Text(
@@ -1163,15 +1589,71 @@ private fun AddTransactionDialog(
                 }
                 OutlinedTextField(
                     value = merchant,
-                    onValueChange = { merchant = it },
+                    onValueChange = { updated ->
+                        merchant = updated
+                        if (isNewEntry && !categoryManuallyPicked) {
+                            val suggested = LocalCategorySuggester.suggest(updated, history)
+                            if (suggested != "其他" || updated.isBlank()) {
+                                category = suggested
+                                autoCategoryApplied = suggested != "其他" && updated.isNotBlank()
+                            } else {
+                                autoCategoryApplied = false
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("商户或用途（必填）") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = MoneyInputSanitizer.sanitize(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("金额（必填）") },
+                    prefix = { Text(currencyDisplayPrefix(currencyCode)) },
+                    singleLine = true,
+                    isError = amountError,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                    supportingText = {
+                        if (amountError) {
+                            Text(if (amountMinor == null) "请输入最多两位小数" else "金额必须大于 0")
+                        } else if (currencyCode != "CNY") {
+                            Text("外币记录会保留原币种，不参与人民币预算与月统计折算")
+                        }
+                    },
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    HengjiCategories.labels.forEach { item ->
+                        FilterChip(
+                            selected = category == item,
+                            onClick = {
+                                category = item
+                                categoryManuallyPicked = true
+                                autoCategoryApplied = false
+                            },
+                            label = { Text(item) },
+                        )
+                    }
+                }
+                if (autoCategoryApplied && !categoryManuallyPicked) {
+                    Text(
+                        "已按习惯自动归类为「$category」，可随时点选修改",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HengjiTokens.colors.jade,
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     FilterChip(
                         selected = bookedOn == asOf,
@@ -1182,6 +1664,11 @@ private fun AddTransactionDialog(
                         selected = bookedOn == yesterday,
                         onClick = { bookedOnInput = yesterday.toString() },
                         label = { Text("昨天") },
+                    )
+                    FilterChip(
+                        selected = bookedOn == dayBeforeYesterday,
+                        onClick = { bookedOnInput = dayBeforeYesterday.toString() },
+                        label = { Text("前天") },
                     )
                 }
                 OutlinedTextField(
@@ -1199,45 +1686,218 @@ private fun AddTransactionDialog(
                         }
                     },
                 )
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { amount = it.filter { char -> char.isDigit() || char == '.' } },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("金额（必填）") },
-                    prefix = { Text("¥") },
-                    singleLine = true,
-                    isError = amountError,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
-                    ),
-                    supportingText = {
-                        if (amountError) {
-                            Text(if (amountMinor == null) "请输入最多两位小数" else "金额必须大于 0")
+                if (currencyEditable) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf("CNY", "USD", "EUR", "GBP", "JPY").forEach { code ->
+                            FilterChip(
+                                selected = currencyCode == code,
+                                onClick = { currencyCode = code },
+                                label = { Text(code) },
+                            )
                         }
-                    },
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf("餐饮", "交通", "居家", "数码", "其他").forEach { item ->
-                        FilterChip(
-                            selected = category == item,
-                            onClick = { category = item },
-                            label = { Text(item) },
-                        )
                     }
+                }
+                if (recentPresets.isNotEmpty()) {
+                    Text("最近常用", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        recentPresets.forEach { preset ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    merchant = preset.merchant
+                                    amount = minorUnitsToInput(preset.amountMinor)
+                                    category = preset.category
+                                    kind = preset.kind
+                                    categoryManuallyPicked = true
+                                    autoCategoryApplied = false
+                                },
+                                label = { Text("${preset.merchant} · ${formatMoney(preset.amountMinor)}") },
+                            )
+                        }
+                    }
+                    Text(
+                        "快捷项只会预填，仍需确认后保存。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it.take(500) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("备注（可选）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                )
+                if (!isNewEntry && valid) {
+                    OutlinedButton(
+                        onClick = {
+                            onDuplicateAsToday(
+                                merchant.trim(),
+                                category,
+                                amountMinor,
+                                kind,
+                                note,
+                                currencyCode,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("复制为今日新账单")
+                    }
+                } else if (!valid) {
+                    val hint = when {
+                        merchant.isBlank() && (amountMinor == null || amountMinor <= 0) -> "还差一步：填写商户和大于 0 的金额即可保存"
+                        merchant.isBlank() -> "还差一步：填写商户或用途即可保存"
+                        amountMinor == null || amountMinor <= 0 -> "还差一步：填写大于 0 的金额即可保存"
+                        else -> "请修正日期（不能晚于今天）"
+                    }
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { onAdd(merchant.trim(), category, amountMinor ?: 0L, kind, requireNotNull(bookedOn)) },
-                enabled = valid,
-            ) {
-                Text("保存")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isNewEntry) {
+                    TextButton(
+                        onClick = {
+                            val savedMerchant = merchant.trim()
+                            onAdd(
+                                savedMerchant,
+                                category,
+                                amountMinor ?: 0L,
+                                kind,
+                                requireNotNull(bookedOn),
+                                note,
+                                currencyCode,
+                                true,
+                            )
+                            merchant = ""
+                            amount = ""
+                            note = ""
+                            quickLine = ""
+                            categoryManuallyPicked = false
+                            autoCategoryApplied = false
+                            quickParseFeedback = "已保存「$savedMerchant」，可继续记下一笔"
+                        },
+                        enabled = valid,
+                    ) {
+                        Text("保存并再记一笔")
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        onAdd(
+                            merchant.trim(),
+                            category,
+                            amountMinor ?: 0L,
+                            kind,
+                            requireNotNull(bookedOn),
+                            note,
+                            currencyCode,
+                            false,
+                        )
+                    },
+                    enabled = valid,
+                ) {
+                    Text("保存")
+                }
             }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun LinkedRefundDialog(
+    original: DemoTransaction,
+    asOf: LocalDate,
+    onDismiss: () -> Unit,
+    onSave: (refundMinor: Long, bookedOn: LocalDate, note: String) -> Unit,
+) {
+    var refundAmount by remember(original.id) { mutableStateOf(minorUnitsToInput(original.amountMinor)) }
+    var bookedOnInput by remember(original.id) { mutableStateOf(asOf.toString()) }
+    var note by remember(original.id) { mutableStateOf("退款：${original.merchant}") }
+    val refundMinor = parseMoneyToMinor(refundAmount)
+    val amountError = refundAmount.isNotEmpty() &&
+        (refundMinor == null || refundMinor !in 1..original.amountMinor)
+    val bookedOn = runCatching { LocalDate.parse(bookedOnInput) }.getOrNull()
+    val dateError = bookedOnInput.isNotEmpty() &&
+        (bookedOn == null || bookedOn > asOf || bookedOn < original.bookedOn)
+    val valid = refundMinor != null &&
+        refundMinor in 1..original.amountMinor &&
+        bookedOn != null &&
+        bookedOn in original.bookedOn..asOf
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("关联退款") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "原消费：${original.merchant} · ${formatMoney(original.amountMinor, currencyCode = original.currencyCode)}（${original.bookedOn}）。退款会按原消费分类与日期扣减净支出。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = refundAmount,
+                    onValueChange = { refundAmount = MoneyInputSanitizer.sanitize(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("退款金额") },
+                    prefix = { Text(currencyDisplayPrefix(original.currencyCode)) },
+                    singleLine = true,
+                    isError = amountError,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                    supportingText = {
+                        if (amountError) {
+                            Text("退款金额须大于 0 且不超过原金额 ${formatMoney(original.amountMinor, currencyCode = original.currencyCode)}")
+                        }
+                    },
+                )
+                OutlinedTextField(
+                    value = bookedOnInput,
+                    onValueChange = { valStr -> bookedOnInput = valStr.filter { it.isDigit() || it == '-' }.take(10) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("退款入账日期（YYYY-MM-DD）") },
+                    singleLine = true,
+                    isError = dateError,
+                    supportingText = {
+                        if (dateError) Text("日期须在 ${original.bookedOn} 与 $asOf 之间")
+                    },
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it.take(500) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("备注（可选）") },
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(requireNotNull(refundMinor), requireNotNull(bookedOn), note) },
+                enabled = valid,
+            ) { Text("保存退款") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
@@ -1274,7 +1934,7 @@ private fun MonthlyBudgetDialog(
                 )
                 OutlinedTextField(
                     value = amount,
-                    onValueChange = { amount = it.filter { char -> char.isDigit() || char == '.' } },
+                    onValueChange = { amount = MoneyInputSanitizer.sanitize(it) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("每月预算") },
                     prefix = { Text("¥") },
@@ -1311,20 +1971,39 @@ private fun MonthlyBudgetDialog(
 
 @Composable
 private fun AddAssetDialog(
+    asOf: LocalDate,
     onDismiss: () -> Unit,
-    onAdd: (name: String, category: String, purchaseMinor: Long, estimatedMinor: Long?, recordExpense: Boolean) -> Unit,
+    onAdd: (
+        name: String,
+        category: String,
+        purchaseMinor: Long,
+        estimatedMinor: Long?,
+        purchasedOn: LocalDate,
+        warrantyEndsOn: LocalDate?,
+        recordExpense: Boolean,
+    ) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("数码") }
     var purchaseAmount by remember { mutableStateOf("") }
     var estimatedAmount by remember { mutableStateOf("") }
+    var purchasedOnInput by remember { mutableStateOf(asOf.toString()) }
+    var warrantyEndsOnInput by remember { mutableStateOf("") }
     var recordExpense by remember { mutableStateOf(true) }
     val purchaseMinor = parseMoneyToMinor(purchaseAmount)
     val estimatedMinor = if (estimatedAmount.isBlank()) null else parseMoneyToMinor(estimatedAmount)
+    val purchasedOn = runCatching { LocalDate.parse(purchasedOnInput) }.getOrNull()
+    val warrantyEndsOn = if (warrantyEndsOnInput.isBlank()) null else runCatching { LocalDate.parse(warrantyEndsOnInput) }.getOrNull()
     val purchaseError = purchaseAmount.isNotEmpty() && (purchaseMinor == null || purchaseMinor <= 0)
     val estimatedError = estimatedAmount.isNotEmpty() && (estimatedMinor == null || estimatedMinor < 0)
-    val valid = name.isNotBlank() && purchaseMinor != null && purchaseMinor > 0 &&
-        (estimatedAmount.isBlank() || estimatedMinor != null && estimatedMinor >= 0)
+    val purchaseDateError = purchasedOnInput.isNotEmpty() && (purchasedOn == null || purchasedOn > asOf)
+    val warrantyDateError = warrantyEndsOnInput.isNotEmpty() &&
+        (warrantyEndsOn == null || (purchasedOn != null && warrantyEndsOn < purchasedOn))
+    val valid = name.isNotBlank() &&
+        purchaseMinor != null && purchaseMinor > 0 &&
+        (estimatedAmount.isBlank() || estimatedMinor != null && estimatedMinor >= 0) &&
+        purchasedOn != null && purchasedOn <= asOf &&
+        (warrantyEndsOnInput.isBlank() || (warrantyEndsOn != null && warrantyEndsOn >= purchasedOn))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1332,9 +2011,9 @@ private fun AddAssetDialog(
         text = {
             androidx.compose.foundation.layout.Column(
                 modifier = Modifier
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 540.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     "购买价用于计算日均拥有成本；当前估值为空时先按购买价记录，后续可用手工或授权报价更新。",
@@ -1353,7 +2032,7 @@ private fun AddAssetDialog(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf("数码", "居家", "交通", "其他").forEach { item ->
+                    HengjiCategories.labels.forEach { item ->
                         FilterChip(
                             selected = category == item,
                             onClick = { category = item },
@@ -1363,7 +2042,7 @@ private fun AddAssetDialog(
                 }
                 OutlinedTextField(
                     value = purchaseAmount,
-                    onValueChange = { purchaseAmount = it.filter { char -> char.isDigit() || char == '.' } },
+                    onValueChange = { purchaseAmount = MoneyInputSanitizer.sanitize(it) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("购买价格（必填）") },
                     prefix = { Text("¥") },
@@ -1381,7 +2060,7 @@ private fun AddAssetDialog(
                 )
                 OutlinedTextField(
                     value = estimatedAmount,
-                    onValueChange = { estimatedAmount = it.filter { char -> char.isDigit() || char == '.' } },
+                    onValueChange = { estimatedAmount = MoneyInputSanitizer.sanitize(it) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("当前手工估值（可选）") },
                     prefix = { Text("¥") },
@@ -1389,13 +2068,31 @@ private fun AddAssetDialog(
                     isError = estimatedError,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
+                        imeAction = ImeAction.Next,
                     ),
                     supportingText = {
                         if (estimatedError) {
                             Text(if (estimatedMinor == null) "请输入最多两位小数" else "估值不能小于 0")
                         }
                     },
+                )
+                OutlinedTextField(
+                    value = purchasedOnInput,
+                    onValueChange = { valStr -> purchasedOnInput = valStr.filter { it.isDigit() || it == '-' }.take(10) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("购买日期（YYYY-MM-DD）") },
+                    singleLine = true,
+                    isError = purchaseDateError,
+                    supportingText = { if (purchaseDateError) Text("请输入不晚于今天的日期") },
+                )
+                OutlinedTextField(
+                    value = warrantyEndsOnInput,
+                    onValueChange = { valStr -> warrantyEndsOnInput = valStr.filter { it.isDigit() || it == '-' }.take(10) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("保修到期日（可选 YYYY-MM-DD）") },
+                    singleLine = true,
+                    isError = warrantyDateError,
+                    supportingText = { if (warrantyDateError) Text("保修日期需不早于购买日") },
                 )
                 Row(
                     modifier = Modifier
@@ -1417,9 +2114,193 @@ private fun AddAssetDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onAdd(name.trim(), category, purchaseMinor ?: 0L, estimatedMinor, recordExpense) },
+                onClick = {
+                    onAdd(
+                        name.trim(),
+                        category,
+                        purchaseMinor ?: 0L,
+                        estimatedMinor,
+                        requireNotNull(purchasedOn),
+                        warrantyEndsOn,
+                        recordExpense,
+                    )
+                },
                 enabled = valid,
             ) { Text("保存物品") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun EditAssetDialog(
+    asset: Asset,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        category: String,
+        status: AssetStatus,
+        warrantyEndsOn: LocalDate?,
+        estimatedMinor: Long?,
+    ) -> Unit,
+) {
+    var name by remember(asset.id) { mutableStateOf(asset.name) }
+    var category by remember(asset.id) { mutableStateOf(categoryLabelForId(asset.categoryId.value)) }
+    var status by remember(asset.id) { mutableStateOf(asset.status) }
+    var warrantyInput by remember(asset.id) { mutableStateOf(asset.warrantyEndsOn?.toString().orEmpty()) }
+    var estimatedInput by remember(asset.id) {
+        mutableStateOf(asset.currentEstimatedValue?.minorUnits?.let(::minorUnitsToInput).orEmpty())
+    }
+    val estimatedMinor = if (estimatedInput.isBlank()) null else parseMoneyToMinor(estimatedInput)
+    val estimatedError = estimatedInput.isNotEmpty() && (estimatedMinor == null || estimatedMinor < 0)
+    val warrantyEndsOn = if (warrantyInput.isBlank()) null else runCatching { LocalDate.parse(warrantyInput) }.getOrNull()
+    val warrantyError = warrantyInput.isNotEmpty() && (warrantyEndsOn == null || warrantyEndsOn < asset.purchasedOn)
+    val valid = name.isNotBlank() &&
+        (estimatedInput.isBlank() || estimatedMinor != null && estimatedMinor >= 0) &&
+        (warrantyInput.isBlank() || (warrantyEndsOn != null && warrantyEndsOn >= asset.purchasedOn))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑物品与保修") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 540.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(100) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("物品名称（必填）") },
+                    singleLine = true,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        AssetStatus.ACTIVE to "使用中",
+                        AssetStatus.STORED to "闲置中",
+                        AssetStatus.SOLD to "已出售",
+                        AssetStatus.DISPOSED to "已处置",
+                    ).forEach { (itemStatus, label) ->
+                        FilterChip(
+                            selected = status == itemStatus,
+                            onClick = { status = itemStatus },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HengjiCategories.labels.forEach { item ->
+                        FilterChip(
+                            selected = category == item,
+                            onClick = { category = item },
+                            label = { Text(item) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = warrantyInput,
+                    onValueChange = { valStr -> warrantyInput = valStr.filter { it.isDigit() || it == '-' }.take(10) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("保修到期日（可选 YYYY-MM-DD）") },
+                    singleLine = true,
+                    isError = warrantyError,
+                    supportingText = { if (warrantyError) Text("需不早于购买日期 ${asset.purchasedOn}") },
+                )
+                OutlinedTextField(
+                    value = estimatedInput,
+                    onValueChange = { estimatedInput = MoneyInputSanitizer.sanitize(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("当前手工估值（可选）") },
+                    prefix = { Text(currencyDisplayPrefix(asset.purchasePrice.currency.value)) },
+                    singleLine = true,
+                    isError = estimatedError,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(name.trim(), category, status, warrantyEndsOn, estimatedMinor) },
+                enabled = valid,
+            ) { Text("保存修改") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun AddMaintenanceCostDialog(
+    asset: Asset,
+    asOf: LocalDate,
+    onDismiss: () -> Unit,
+    onSave: (amountMinor: Long, occurredOn: LocalDate, description: String) -> Unit,
+) {
+    var amountInput by remember(asset.id) { mutableStateOf("") }
+    var dateInput by remember(asset.id) { mutableStateOf(asOf.toString()) }
+    var description by remember(asset.id) { mutableStateOf("") }
+    val amountMinor = parseMoneyToMinor(amountInput)
+    val amountError = amountInput.isNotEmpty() && (amountMinor == null || amountMinor <= 0)
+    val occurredOn = runCatching { LocalDate.parse(dateInput) }.getOrNull()
+    val dateError = dateInput.isNotEmpty() && (occurredOn == null || occurredOn > asOf)
+    val valid = amountMinor != null && amountMinor > 0 && occurredOn != null && occurredOn <= asOf
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("记录维护/配件费") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "为「${asset.name}」记入贴膜、电池、维修或配件费用，将计入物品总投入与日均成本。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = { amountInput = MoneyInputSanitizer.sanitize(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("花费金额（必填）") },
+                    prefix = { Text(currencyDisplayPrefix(asset.purchasePrice.currency.value)) },
+                    singleLine = true,
+                    isError = amountError,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                )
+                OutlinedTextField(
+                    value = dateInput,
+                    onValueChange = { valStr -> dateInput = valStr.filter { it.isDigit() || it == '-' }.take(10) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("发生日期（YYYY-MM-DD）") },
+                    singleLine = true,
+                    isError = dateError,
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it.take(200) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("维护内容（如：更换电池）") },
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(requireNotNull(amountMinor), requireNotNull(occurredOn), description) },
+                enabled = valid,
+            ) { Text("保存费用") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
@@ -1492,7 +2373,7 @@ private fun AddManualQuoteDialog(
                 }
                 OutlinedTextField(
                     value = priceAmount,
-                    onValueChange = { priceAmount = it.filter { char -> char.isDigit() || char == '.' } },
+                    onValueChange = { priceAmount = MoneyInputSanitizer.sanitize(it) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("标价（${currency.value}，必填）") },
                     prefix = { Text(currencyDisplayPrefix(currency.value)) },
@@ -1510,7 +2391,7 @@ private fun AddManualQuoteDialog(
                 )
                 OutlinedTextField(
                     value = shippingAmount,
-                    onValueChange = { shippingAmount = it.filter { char -> char.isDigit() || char == '.' } },
+                    onValueChange = { shippingAmount = MoneyInputSanitizer.sanitize(it) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("预计运费（${currency.value}，可选）") },
                     prefix = { Text(currencyDisplayPrefix(currency.value)) },
@@ -1547,24 +2428,17 @@ private fun AddManualQuoteDialog(
     )
 }
 
-private fun categoryIdForLabel(label: String): String = when (label) {
-    "餐饮" -> "dining"
-    "交通" -> "transport"
-    "居家" -> "home"
-    "数码" -> "digital"
-    else -> "other"
-}
+private fun categoryIdForLabel(label: String): String = HengjiCategories.idForLabel(label)
 
-private fun categoryLabelForId(id: String): String = when (id) {
-    "dining" -> "餐饮"
-    "transport" -> "交通"
-    "home" -> "居家"
-    "digital" -> "数码"
-    else -> "其他"
-}
+private fun categoryLabelForId(id: String): String = HengjiCategories.labelForId(id)
 
 private fun generateLocalId(prefix: String, revision: Long): String =
     "$prefix-${Clock.System.now().toEpochMilliseconds()}-${revision + 1}"
 
 private fun minorUnitsToInput(minorUnits: Long): String =
     "${minorUnits / 100}.${(minorUnits % 100).toString().padStart(2, '0')}"
+
+private fun formatSecondsTenths(elapsedMillis: Long): String {
+    val tenths = ((elapsedMillis + 50L) / 100L).coerceAtLeast(1L)
+    return "${tenths / 10}.${tenths % 10}"
+}

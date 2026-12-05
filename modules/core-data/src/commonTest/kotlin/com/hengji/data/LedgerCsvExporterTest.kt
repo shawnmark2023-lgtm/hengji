@@ -28,6 +28,8 @@ class LedgerCsvExporterTest {
         )
 
         assertTrue("\"12345\"" in csv)
+        assertTrue("\"123.45\"" in csv)
+        assertTrue("amountDisplay" in csv)
         assertTrue("\"'=HYPERLINK(\"\"https://invalid.example\"\")\"" in csv)
     }
 

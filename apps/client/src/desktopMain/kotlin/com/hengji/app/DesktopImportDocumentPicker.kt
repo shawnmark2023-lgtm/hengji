@@ -44,7 +44,7 @@ class DesktopImportDocumentPicker : UserImportDocumentPicker {
                 "文件必须小于 5 MiB 且不能为空"
             }
         }
-        return UserDocumentPolicy.decode(
+        return JvmCsvBytesDecoder.decodeWithChineseCsvFallback(
             displayName = file.name,
             bytes = file.inputStream().use { input ->
                 val output = ByteArrayOutputStream()

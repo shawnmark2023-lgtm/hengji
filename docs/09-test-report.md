@@ -1,5 +1,78 @@
 # 测试与构建报告
 
+## 2026-12-05 Apple HIG & Material 3 全端 UI 重构与多端图标重绘验证记录
+
+遵循 Apple Human Interface Guidelines（Apple Wallet / Copilot Money 层次感、去框线表面层级、连续曲率超椭圆）与 Google Material Design 3（Tonal Surface Containers、双态导航图标、curated 9 分类语义色板），完成全端 UI 视觉重设计与品牌图标替换，并在所有端同步通过验证：
+
+| 验证维度 | 执行命令 | 实测结果 | 备注与边界 |
+| :--- | :--- | :--- | :--- |
+| 视觉图标与多端离屏渲染自检 | `VisualRenderAuditDesktopTest`（`HENGJI_VISUAL_AUDIT_DIR`）+ PNG 审查 | **通过：10 视图（Desktop Light/Dark、Compact Light/Dark、Ledger、Assets、Insights、Settings、AddDialog）实审通过** | 修复了新图标高亮点干扰及窄屏 `结余` 负号换行；新品牌图标同步至 Windows `.ico`、Android Adaptive/Mipmap、iOS `AppIcon.appiconset` 与 HarmonyOS `app_icon.png` |
+| Kotlin Compose 全端单测与构建 | `X:\gradlew.bat :apps:client:desktopTest :apps:client:androidApp:assembleDebug :modules:core-data:testAndroidHostTest :apps:client:compileKotlinIosArm64` | **全部通过（desktopTest 85/85、core-data 64/64、BUILD SUCCESSFUL）** | 覆盖全部 UI/工作流/5,000 笔真实数据集/华为多形态设备视口，并编译 Android APK 与 `iosArm64` KLIB |
+| 鸿蒙 TS 核心逻辑与 UI 同步 | `tsc --strict` + `node --test harmony_core.test.js` | **通过：5/5 用例（3 个套件），0 失败、0 跳过** | 同步更新 `HengjiHarmonyTheme.ets`、`Index.ets`、`HengjiQuickCard.ets` 与 `color.json` 至 Crystal Slate & Sapphire-Emerald 体系 |
+| 全量静态门禁与合规审计 | `check_formatting.py`、`check_harmony_readiness.py`、`check_apple_readiness.py`、`check_architecture.py`、`check_release_guards.py`、`check_reproducibility.py`、`check_supply_chain.py`、`validate_finance_app.py --project .` | **全部通过（0 错误、0 警告）** | `formatting`（218 文件）、`reproducibility`（1519 坐标 / 3648 校验产物）、`validate_finance_app`（752 文件，0 error / 0 warning） |
+
+---
+
+## 2026-12-05 鸿蒙双轨全栈适配（HarmonyOS NEXT Stage/ArkTS + 华为多形态设备 & 平行视界）验证记录
+
+本轮在保留全部桌面端、Android 与 Apple KMP 基线能力的前提下，完成 **HarmonyOS 5.0+（NEXT）原生 Stage/ArkTS 工程（[apps/client/harmonyApp](../apps/client/harmonyApp/README.md)）** 与 **华为全形态设备（Pura X 方形外屏 / Mate X 双折痕 / Mate XT 三折屏 / HarmonyOS 4.x 平行视界）** 适配并验证：
+
+| 验证维度 | 执行命令 | 实测结果 | 备注与边界 |
+| :--- | :--- | :--- | :--- |
+| 鸿蒙 TS 核心逻辑单测 | `tsc --strict` + `node --test harmony_core.test.js` | **通过：5/5 用例（3 个测试套件），0 失败、0 跳过** | 覆盖 `MoneyCore` 整数单位计算、`hj1_` FNV-1a 指纹、英式符号银行与支付宝/微信 CSV 导入、无损 JSON/CSV 编解码、批量原子回滚与历史锚点洞察 |
+| Kotlin Compose 多端视图与华为折叠屏矩阵 | `X:\gradlew.bat :apps:client:desktopTest` | **通过：85/85 用例，0 失败、0 跳过** | 新增 `huawei-purax-cover-340x340`、`huawei-purax-16x10-572x915`、`huawei-matext-trifold-1092x756` 渲染验收，验证 `50dp` 紧凑底栏与三折展开三栏布局 |
+| Android Host + Debug APK 构建（含 EasyGo） | `X:\gradlew.bat :apps:client:androidApp:assembleDebug :modules:core-data:testAndroidHostTest :apps:client:compileKotlinIosArm64` | **全部通过（core-data 64/64 用例，BUILD SUCCESSFUL）** | 验证 `EasyGoClient`、`easygo.json`、`resizeableActivity`、单/双竖向折痕区分逻辑，并同步确认 `:apps:client:compileKotlinIosArm64` 编译通过 |
+| 静态门禁与就绪检查 | `check_formatting.py`、`check_harmony_readiness.py`、`check_apple_readiness.py`、`check_architecture.py`、`check_release_guards.py`、`check_reproducibility.py`、`check_supply_chain.py`、`validate_finance_app.py --project .` | **全部通过（0 错误、0 警告）** | `formatting`（218 文件）、`reproducibility`（1519 坐标 / 3648 校验产物）、`validate_finance_app`（749 文件，0 error / 0 warning） |
+| 鸿蒙 `.hap` 打包与真机验证 | — | **Windows 宿主机未执行** | 本机无 DevEco Studio / HarmonyOS SDK / 签名 Profile；待搭载 HarmonyOS SDK API 12–14 的环境执行 `hvigorw assembleHap` 与真机 HUKS/万能卡片验证 |
+
+---
+
+## 2026-12-04 全量真实公开数据集 Baseline 对标调优、Android 16 模拟器全机型实测与桌面 4 静默验收
+
+本轮完成 **4 个真实公开财务数据集全量（5,073 笔）的 Ground-Truth Baseline 核算与对标调优**、**官方 Android 16（API 36）模拟器全机型尺寸（含 iPhone SE/16/Pro Max、iPad mini、折叠屏与 Surface Duo 双屏防铰链遮挡）自适应验收**、**Windows 虚拟桌面 4 进程内静默投放（Win32 COM 校验 `IsWindowOnCurrentVirtualDesktop=false`，零切屏、零抢焦点、零全局快捷键污染）** 以及 **Windows 端 Apple 编译链路实测**：
+
+1. **全量真实公开数据集 Baseline 对标与算法/交互调优（`RealDatasetAndMultiDeviceDesktopTest`）**：
+   - **正负号银行全量流水 CSV（`nexibeo/jev-cookbook`，MIT，全量 36 行）**：35 笔入账、1 笔储蓄划转（`transfers` `500.00`）跳过；收入 `3,874.12`、退款 `23.99`、净支出 `3,529.61`、结余 `+344.51` 及 7 大分类分项（含 `ADOBE *CREATIVE CLOUD` 归入“数码”、税费与公益归入“其他”）与全量 Baseline **精确到分 100% 一致**。
+   - **GB18030 支付宝全量电子回单（10 行）与微信支付全量账单（27 行）（`deb-sig/double-entry-generator`，Apache-2.0）**：`JvmCsvBytesDecoder` 支持 UTF-8 优先 + `GB18030` 严格回退；`ImportParsing` 自动保留支付宝/微信 `商品说明`/`商品` 至备注并参与分类推断，支付宝 7 笔有效入账（净支出 `95.61`、退款 `66.03`、收入 `222,228.50`、3 笔交易关闭/理财赎回跳过）支出与退款零落入“其他”；微信 16 笔有效入账（支出 `2,904.53`、收入 `28.49`、11 笔零钱通/提现/信用卡还款跳过）完整兼容商户内嵌双引号与引号闭合后制表符 `\t`。
+   - **全年 5,000 行全量消费流水（`smaharx/Finova` 2025-03-20..2026-03-20，365 天）+ DPAPI + 内置 `Qwen2.5-0.5B-Instruct`**：
+     - 全量 5,000 笔经 DPAPI 加密导入耗时仅 **571–720 ms**；总额 `¥1,269,952.03`（`126,995,203` 分）及 7 大分类分项（居家 `39,053,369`、交通 `27,804,977`、娱乐 `25,989,932`、餐饮 `14,481,829`、医疗 `14,303,608`、数码 `3,431,689`、服饰 `1,929,799`）与全量 Baseline **零分差完全吻合**，0 笔落入“其他”。
+     - 通过全量基线对标发现并修复英文短词缺失词边界 `\b` 导致 `Netflix` 命中 `tfl` 误归入“交通”及 `Booking` 命中 `book` 误归入“学习”的问题；新增粗粒度分类（`Shopping`/`Subscriptions`/微信`商户消费`/`转账`）优先走商户与商品关键词精分策略。
+     - 修复 `ProtectedLedgerRepository.rollbackImportBatch` 列表查找的 $O(N^2)$ 复杂度为 `HashSet` $O(1)$；修复 `LedgerScreen` “按金额”排序在大账本下一次性非懒加载渲染导致的卡顿（改为 30 条分块 `LazyColumn` 懒渲染并补齐 `remember` 派生缓存）；修复 `OverviewScreen` 超过 6 个分类时圆环图总计与顶部概览不一致的问题；新增历史账本导入后自动锚定最近账单月（`InsightsScreen` 明确标注“最近账单月 · 2026 年 3 月”，`OverviewScreen` 提供一键“看最近账单月”跳转与最新记录预览）及 `InsightEngine` 多品类动态集中度阈值（$\ge 5$ 类时 `26%`）与单月高频商户（$\ge 8$ 笔）识别。
+2. **官方 Android 16 模拟器全机型尺寸适配与桌面 4 静默验收**：
+   - 在本机 Android SDK 实测 `medium_phone`（`emulator-5554`，Android 16 API 36）与多视口矩阵，覆盖 **iPhone SE（`320×568`）**、**iPhone 16（`393×852`）**、**iPhone 16 Pro Max（`440×956`）**、**横屏紧凑侧栏（`852×393`）**、**折叠屏展开（`673×841` / `701×841`）**、**iPad mini（`768×1024`）** 与 **Surface Duo 双屏防铰链遮挡（`1114×720`，中缝 `540..574dp`）**。
+   - `WindowsVirtualDesktop` 通过 Win32 COM `IVirtualDesktopManager` 严格校验 `MoveWindowToDesktop == S_OK`、`IsWindowOnCurrentVirtualDesktop == false` 与桌面 4 GUID `{6F018124-5D9B-234A-926D-C4E06BCD8471}` 一致后才解除离屏坐标，并在虚拟桌面隔离模式下禁用全局 `Ctrl+Shift+N` 热键注册；实测加载 5,000 笔加密账本与内置 AI 分析结论静默驻留桌面 4，桌面 1 前台焦点 `HWND` 零变化。
+3. **验证、Apple 交叉编译与资源清理结果**：
+   - **Desktop 全量单测与 5,000 笔端到端测试**：`desktopTest` **246/246** 全部通过（0 failure / 0 error / 0 skip：`core-domain` 17、`core-insights` 37、`connectors` 22、`core-data` 85、`apps:client` 85）；`:modules:core-data:testAndroidHostTest` **64/64** 通过。
+   - **Windows 端 Apple 编译实测**：`:apps:client:compileIosMainKotlinMetadata` 与 `:apps:client:compileKotlinIosArm64` 在 Windows 11 宿主原生交叉编译通过（生成 `iosArm64` KLIB）；Mach-O 框架链接、`iosSimulatorArm64Test`、Xcode `.ipa` 打包与签名仍由 `.github/workflows/apple-deferred.yml`（`macos-latest`）承担。
+   - **静态门禁与清理**：`check_formatting.py`（210 files）、`check_apple_readiness.py`、`check_release_guards.py` 与 `validate_finance_app.py`（0 error / 0 warning）全部通过；验收完成后按用户要求停止测试进程、模拟器与 Gradle Daemon，并清理临时构建与镜像缓存释放内存与磁盘空间。
+
+> 边界说明：本轮在 Windows 宿主机完成 Desktop 独立包、Android 16 官方模拟器实机与 iOS Kotlin/Native KLIB 交叉编译验证；未连接实体手机硬件、未执行生产证书签名，且本机 `computer-use` MCP 当前仅开启窗口列表与启动接口（未开启桌面截图/点击权限），iOS/macOS 最终链接与真机签名仍需 macOS 环境。
+
+## 2026-12-03 市场需求整理、算法优化与内置 AI 实机验收
+
+本轮完成市场需求整合与设计（见 `docs/20-market-ai-algorithm-optimization.md`）、核心分析与本机识别算法优化，并在 Windows 宿主机上完成多场景离线模型基准、独立可分发程序启动与全栈 DPAPI + Compose + 内置 `Qwen2.5-0.5B-Instruct` 端到端实机验证：
+
+1. **算法与规则优化**：
+   - `SubscriptionDetector` 新增按金额容差带聚类（避免同一商户偶发大额消费掩盖周期扣款）、新增 `QUARTERLY`（80–100 天季卡）周期识别，并在 `SubscriptionDetector` 与 `DuplicateChargeDetector` 中剔除已全额关联退款的支出。
+   - `ReviewedDocumentImport` 提取共享 `ReviewedDocumentCategorizer` 扩展中文高频商户词表，新增 `前天` 相对日期，长截图支持显式 `+` 前缀推断 `"income"`，并将分类上下文回退收敛到商户与当前金额行，消除相邻交易串扰。
+   - `DomainDemoData` 补全 `budget.pace`、`spending.change`、`subscription.*`、`expense.*`、`asset.*` 等全部 19 项缺失的中文证据标签，消除界面英文代码泄漏。
+2. **内置 AI 链路修复与交互闭环**：
+   - `BuiltInPersonalInsightModelProvider` 修复 ONNX Runtime GenAI 遇到 EOS 结束符时尾字重复生成缺陷（`对比对比`、`超限限`、`。。`）；改为定性中文语义 Prompt（避免把裸整数喂给 0.5B 模型诱发数字回显）、支持 Markdown/键名别名与 `候选-N` 短写兼容、增加 30 秒生成限时与 1 次严格重试，同时严格保留候选白名单与正文零数字防线。
+   - `App.kt` 与 `InsightsScreen.kt` 修复关闭“智能分析”开关后仍残留展示历史 `savedAnalysis` 的缺陷、修复写入快照后 `LaunchedEffect` 瞬间覆盖保存耗时提示的问题，并新增“立即重新分析”按钮与秒级耗时展示。
+3. **实机推理与端到端实测结果**：
+   - **多场景 `Qwen2.5-0.5B-Instruct` INT4 离线基准（`BuiltInPersonalInsightModelProviderTest` 2/2）**：单卡/双卡 5 个典型场景（`category_concentration`、`budget_pace`、`possible_subscription`、`sell_candidate`、`multi_candidate_preference`）全部经 `PersonalInsightModelOrchestrator` 一次通过；冷加载含首轮推理 **3,382 ms**，热模型单次推理 **1,261–3,775 ms**，均输出合法自然中文且零阿拉伯数字、零尾字重复。
+   - **独立桌面程序验证（`:apps:client:createDistributable`）**：生成独立 `Hengji.exe`，在纯 ASCII 路径与隔离 `HENGJI_DATA_DIR` 下实际启动 `恒迹 HENGJI` 桌面窗口（1280×820），验证正常创建 `key-vault` DPAPI 密钥与 `hengji.ledger.hjenc` 密文账本、0 明文数据库、0 启动错误。
+   - **全栈端到端 AI 测试（`BuiltInAiEndToEndDesktopTest` 1/1，耗时 8.31 s）**：连接真实 DPAPI + AES-256-GCM 仓库、95+ 天中文测试账本（含 `瑞幸咖啡`/`盒马鲜生`/`Video Plus`/`Sony A7M4 相机`）、Compose UI 与真实内置 `Qwen2.5-0.5B-Instruct`，完成自动首轮推理保存、界面展示状态耗时与无英文代码泄漏检查、点击“立即重新分析”完成二次推理、关闭“智能分析”后立即隐藏 AI 文案、重启重开仓库确认 2 条分析持久化、以及 `hengji.ledger.hjenc` 密文不含明文商户检索。
+
+| 门禁 | 结果 | 实测证据 |
+| --- | --- | --- |
+| Desktop 单元测试 | 通过 | Kotlin **229/229**，0 failure/error/skip（`core-domain` 17、`core-insights` 37、`connectors` 21、`core-data` 85、`apps:client` 69）；含共享 Compose UI、5 场景真实模型基准与全栈 DPAPI + AI 端到端测试 |
+| Android 编译与 host 单测 | 通过 | `:apps:client:compileKotlinDesktop`、`:apps:client:androidApp:compileDebugKotlin` 与 `:modules:core-data:testAndroidHostTest`（**64/64**，0 failure/error/skip）全部通过 |
+| 质量与供应链门禁 | 9/9 通过 | formatting 198（Kotlin 171 / Python 22 / TypeScript 5）、architecture 40、release-guards 380、apple-readiness 42、reproducibility 18（1,519 locked / 3,648 verified）、supply-chain-inventory 352（280 组件、276 扫描包 0 漏洞/违规）、coverage 6（`core-domain` 94.76%/61.90%、`core-insights` 93.71%/61.95%、`connectors` 92.78%/56.71%）、malformed-import 8/8、large-ledger 4/4（100,000 行 115 ms、43.70 MiB） |
+| 财务应用校验器 | 通过 | `validate_finance_app.py` 扫描 **1,424** 个文件，0 error、0 warning |
+
+> 边界说明：本机环境当前未接入 Android 实体机且未安装 Android AVD 模拟器，`computer-use` MCP 会话未开放桌面鼠标点击/截图工具，因此未执行 Android 实体机/模拟器实测、Windows 鼠标点按截图及 iOS/macOS 构建与签名验收；Android 长截图识别优化通过共享 Kotlin `ReviewedDocumentImport` 解析链路与 `androidApp:compileDebugKotlin` 验证。
+
 ## 2026-12-02 工程可靠性与跨平台校验加固增量验收
 
 本轮针对远端 `main`（`407ebc9`）开展全量工程排查与加固：修复 `LedgerDao` 批量导入/回滚在超过 SQLite 999 绑定参数上限时崩溃的问题（500 条分块查询、删除与退货关联校验）；新增原子 `upsertAssetWithOptionalTransaction` 事务与毫秒级防碰撞本地 ID，消除新增资产时的全库 `replaceWith`；移除 `LocalImportFlowPort.preview()` 二次解析；将 `ImportParsing` CSV 构行从 $O(R \times C^2)$ 优化至 $O(R \times C)$ 并替换废弃 `kotlinx.datetime.Instant`；修复 `AssetsScreen` 资产详情弹窗过期快照问题；在 `connector-gateway` 中落地 $O(1)$ `stateHash` 查找与 `maxPending` 容量上限驱逐；在 `price-intelligence` 中补齐 `mad == 0` 聚集报价的 IQR 回退；并补齐 `verification-metadata.xml` 缺失的三项官方 Maven Central SHA-256 与 `.gitattributes` 内置 AI 模型文本文件 `eol=lf` 跨平台一致性校验。

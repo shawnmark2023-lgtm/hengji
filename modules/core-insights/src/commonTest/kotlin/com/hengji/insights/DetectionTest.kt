@@ -61,6 +61,56 @@ class DetectionTest {
         assertEquals(listOf(TransactionId("d1"), TransactionId("d2")), duplicate.transactionIds)
     }
 
+    @Test
+    fun `subscription detector isolates recurring tier even when merchant has large one-off purchases`() {
+        val mixed = listOf(
+            tx("sub-1", 1_500, LocalDate(2026, 1, 10)),
+            tx("sub-2", 1_500, LocalDate(2026, 2, 10)),
+            tx("sub-3", 1_500, LocalDate(2026, 3, 10)),
+            tx("sub-4", 1_500, LocalDate(2026, 4, 10)),
+            tx("hardware-1", 50_000, LocalDate(2026, 2, 18)),
+            tx("hardware-2", 68_000, LocalDate(2026, 3, 22)),
+        )
+        val candidate = SubscriptionDetector.detect(mixed, cny).single()
+
+        assertEquals(SubscriptionCadence.MONTHLY, candidate.cadence)
+        assertEquals(1_500L, candidate.typicalAmount.minorUnits)
+        assertEquals(4, candidate.paymentCount)
+    }
+
+    @Test
+    fun `quarterly charges form a quarterly subscription candidate`() {
+        val candidate = SubscriptionDetector.detect(
+            listOf(
+                tx("q1", 4_500, LocalDate(2025, 7, 1)),
+                tx("q2", 4_500, LocalDate(2025, 9, 29)),
+                tx("q3", 4_500, LocalDate(2025, 12, 28)),
+                tx("q4", 4_500, LocalDate(2026, 3, 28)),
+            ),
+            cny,
+        ).single()
+
+        assertEquals(SubscriptionCadence.QUARTERLY, candidate.cadence)
+        assertEquals(90, candidate.medianIntervalDays)
+        assertEquals(LocalDate(2026, 6, 26), candidate.nextExpectedOn)
+    }
+
+    @Test
+    fun `fully refunded expenses are excluded from duplicate and subscription detection`() {
+        val transactions = listOf(
+            tx("dup-1", 3_000, LocalDate(2026, 5, 1)),
+            tx("dup-2", 3_000, LocalDate(2026, 5, 1)),
+            refund("ref-dup-2", 3_000, LocalDate(2026, 5, 2), TransactionId("dup-2")),
+            tx("sub-1", 1_800, LocalDate(2026, 1, 1)),
+            tx("sub-2", 1_800, LocalDate(2026, 2, 1)),
+            tx("sub-3", 1_800, LocalDate(2026, 3, 3)),
+            refund("ref-sub-2", 1_800, LocalDate(2026, 2, 2), TransactionId("sub-2")),
+        )
+
+        assertTrue(DuplicateChargeDetector.detect(transactions, cny).isEmpty())
+        assertTrue(SubscriptionDetector.detect(transactions, cny).isEmpty())
+    }
+
     private fun tx(id: String, amount: Long, date: LocalDate) = Transaction(
         id = TransactionId(id),
         kind = TransactionKind.EXPENSE,
@@ -68,5 +118,15 @@ class DetectionTest {
         bookedOn = date,
         categoryId = CategoryId("subscription"),
         merchant = merchant,
+    )
+
+    private fun refund(id: String, amount: Long, date: LocalDate, originalId: TransactionId) = Transaction(
+        id = TransactionId(id),
+        kind = TransactionKind.REFUND,
+        amount = Money(amount, cny),
+        bookedOn = date,
+        categoryId = CategoryId("subscription"),
+        merchant = merchant,
+        originalTransactionId = originalId,
     )
 }

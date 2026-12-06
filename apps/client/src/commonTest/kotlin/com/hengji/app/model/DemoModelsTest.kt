@@ -37,6 +37,11 @@ class DemoModelsTest {
         assertEquals("−¥4.59", formatMoney(-459L))
         assertEquals("+¥8.00", formatMoney(800L, showSign = true))
         assertEquals("\$8.00", formatMoney(800L, currencyCode = "USD"))
+        assertEquals("¥1,500", formatMoney(1_500L, currencyCode = "JPY"))
+        assertEquals("KWD 1.250", formatMoney(1_250L, currencyCode = "KWD"))
+        assertEquals(1_500L, parseMoneyToMinor("1500", currencyCode = "JPY"))
+        assertNull(parseMoneyToMinor("15.5", currencyCode = "JPY"))
+        assertEquals("1500", formatMinorUnitsInput(1_500L, currencyCode = "JPY"))
     }
 
     @Test

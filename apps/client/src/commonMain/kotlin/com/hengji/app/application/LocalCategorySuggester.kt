@@ -43,6 +43,47 @@ object LocalCategorySuggester {
         ),
     )
 
+    class MerchantCategoryIndex internal constructor(
+        private val exactCategories: Map<String, String>,
+        private val uniqueEntries: List<Pair<String, String>>,
+    ) {
+        fun suggest(merchantInput: String): String {
+            val normalized = merchantInput.trim().lowercase()
+            if (normalized.isEmpty()) return "其他"
+
+            exactCategories[normalized]?.let { return it }
+
+            if (normalized.length >= 2) {
+                for ((itemName, category) in uniqueEntries) {
+                    if (itemName.contains(normalized) || normalized.contains(itemName)) {
+                        return category
+                    }
+                }
+            }
+
+            return suggestByKeyword(merchantInput)
+        }
+    }
+
+    fun buildIndex(history: List<DemoTransaction>): MerchantCategoryIndex {
+        if (history.isEmpty()) return MerchantCategoryIndex(emptyMap(), emptyList())
+        val byMerchant = HashMap<String, MutableList<DemoTransaction>>()
+        for (item in history) {
+            val normalized = item.merchant.trim().lowercase()
+            if (normalized.isNotEmpty()) {
+                byMerchant.getOrPut(normalized) { ArrayList(2) }.add(item)
+            }
+        }
+        val exact = HashMap<String, String>(byMerchant.size * 2 + 1)
+        val entries = ArrayList<Pair<String, String>>(byMerchant.size)
+        for ((merchantName, matches) in byMerchant) {
+            val dominant = dominantCategory(matches)
+            exact[merchantName] = dominant
+            entries.add(merchantName to dominant)
+        }
+        return MerchantCategoryIndex(exact, entries)
+    }
+
     fun suggest(
         merchantInput: String,
         history: List<DemoTransaction> = emptyList(),
@@ -50,24 +91,30 @@ object LocalCategorySuggester {
         val normalized = merchantInput.trim().lowercase()
         if (normalized.isEmpty()) return "其他"
 
-        val exactMatches = history.filter { it.merchant.trim().lowercase() == normalized }
-        if (exactMatches.isNotEmpty()) {
-            return dominantCategory(exactMatches)
-        }
-
-        if (normalized.length >= 2) {
-            val partialMatches = history.filter { item ->
+        if (history.isNotEmpty()) {
+            var exactMatches: MutableList<DemoTransaction>? = null
+            var partialMatches: MutableList<DemoTransaction>? = null
+            val allowPartial = normalized.length >= 2
+            for (item in history) {
                 val itemName = item.merchant.trim().lowercase()
-                itemName.contains(normalized) || normalized.contains(itemName)
+                if (itemName == normalized) {
+                    (exactMatches ?: ArrayList<DemoTransaction>(4).also { exactMatches = it }).add(item)
+                } else if (exactMatches == null && allowPartial && itemName.isNotEmpty() &&
+                    (itemName.contains(normalized) || normalized.contains(itemName))
+                ) {
+                    (partialMatches ?: ArrayList<DemoTransaction>(4).also { partialMatches = it }).add(item)
+                }
             }
-            if (partialMatches.isNotEmpty()) {
-                return dominantCategory(partialMatches)
-            }
+            exactMatches?.let { return dominantCategory(it) }
+            partialMatches?.let { return dominantCategory(it) }
         }
 
-        return keywordRules.firstOrNull { (_, pattern) -> pattern.containsMatchIn(merchantInput) }?.first
-            ?: "其他"
+        return suggestByKeyword(merchantInput)
     }
+
+    private fun suggestByKeyword(merchantInput: String): String =
+        keywordRules.firstOrNull { (_, pattern) -> pattern.containsMatchIn(merchantInput) }?.first
+            ?: "其他"
 
     private fun dominantCategory(matches: List<DemoTransaction>): String {
         val valid = matches.filter { it.category in HengjiCategories.labels }

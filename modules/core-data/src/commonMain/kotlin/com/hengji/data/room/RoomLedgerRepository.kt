@@ -2,6 +2,7 @@ package com.hengji.data.room
 
 import com.hengji.data.CommitImportBatchRequest
 import com.hengji.data.CommitImportBatchResult
+import com.hengji.data.IMPORT_BATCH_ID_REGEX
 import com.hengji.data.ImportBatchCommitStatus
 import com.hengji.data.ImportBatchState
 import com.hengji.data.InsightPreferenceRecord
@@ -10,6 +11,7 @@ import com.hengji.data.PersistentLedgerRepository
 import com.hengji.data.RollbackImportBatchResult
 import com.hengji.data.UpsertTransactionResult
 import com.hengji.data.validateLedgerSnapshot
+import com.hengji.data.visible
 import com.hengji.domain.Asset
 import com.hengji.domain.AssetId
 import com.hengji.domain.MaintenanceCost
@@ -25,8 +27,9 @@ class RoomLedgerRepository(
 
     override suspend fun snapshot(includeDeleted: Boolean): LedgerSnapshot =
         dao.snapshotRows()
-            .toDomainSnapshot(includeDeleted)
+            .toDomainSnapshot(includeDeleted = true)
             .also(::validateLedgerSnapshot)
+            .visible(includeDeleted)
 
     override suspend fun upsertTransaction(transaction: Transaction): UpsertTransactionResult {
         val (code) = dao.atomicUpsertTransaction(transaction.toRoomEntity())
@@ -109,7 +112,7 @@ class RoomLedgerRepository(
         batchId: String,
         rolledBackAtEpochMillis: Long,
     ): RollbackImportBatchResult {
-        require(batchId.matches(Regex("[A-Za-z0-9_-]{8,80}"))) { "Invalid import batch id" }
+        require(batchId.matches(IMPORT_BATCH_ID_REGEX)) { "Invalid import batch id" }
         require(rolledBackAtEpochMillis >= 0) { "Rollback time cannot be negative" }
         val result = dao.atomicRollbackImport(batchId, rolledBackAtEpochMillis)
         return RollbackImportBatchResult(

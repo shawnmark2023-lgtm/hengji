@@ -23,6 +23,8 @@ class InMemoryLedgerRepository(
     ),
 ) : LedgerRepository {
     private val transactions = LinkedHashMap<TransactionId, Transaction>()
+    private val idByFingerprint = HashMap<String, TransactionId>()
+    private val activeRefundIdsByOriginal = HashMap<TransactionId, MutableSet<TransactionId>>()
     private val assets = LinkedHashMap<AssetId, Asset>()
     private val maintenanceCosts = LinkedHashMap<String, MaintenanceCost>()
     private val usageEvents = LinkedHashMap<String, UsageEvent>()
@@ -32,7 +34,7 @@ class InMemoryLedgerRepository(
     private var revision: Long = initial.revision
 
     init {
-        load(initial, preserveRevision = true)
+        load(initial)
     }
 
     override fun snapshot(includeDeleted: Boolean): LedgerSnapshot = LedgerSnapshot(
@@ -47,19 +49,29 @@ class InMemoryLedgerRepository(
     )
 
     override fun upsertTransaction(transaction: Transaction): UpsertTransactionResult {
-        val duplicate = transaction.importFingerprint?.let { fingerprint ->
-            transactions.values.firstOrNull {
-                it.id != transaction.id && it.importFingerprint == fingerprint
+        val duplicateId = transaction.importFingerprint?.let(idByFingerprint::get)
+        if (duplicateId != null && duplicateId != transaction.id) {
+            return UpsertTransactionResult.DUPLICATE_IMPORT_SKIPPED
+        }
+        transaction.originalTransactionId?.let { originalId ->
+            require(transaction.id != originalId) { "Transaction cannot reference itself as original" }
+            val original = requireNotNull(transactions[originalId]) {
+                "Refund references an unknown original transaction"
+            }
+            require(transaction.isDeleted || !original.isDeleted) {
+                "Active refund cannot reference a soft-deleted original transaction"
             }
         }
-        if (duplicate != null) return UpsertTransactionResult.DUPLICATE_IMPORT_SKIPPED
 
-        val result = if (transactions.containsKey(transaction.id)) {
+        val previous = transactions[transaction.id]
+        val result = if (previous != null) {
+            deindexTransaction(previous)
             UpsertTransactionResult.UPDATED
         } else {
             UpsertTransactionResult.INSERTED
         }
         transactions[transaction.id] = transaction
+        indexTransaction(transaction)
         bumpRevision()
         return result
     }
@@ -68,8 +80,11 @@ class InMemoryLedgerRepository(
         require(deletedAtEpochMillis >= 0) { "Deletion time cannot be negative" }
         val current = transactions[id] ?: return false
         if (current.isDeleted) return false
-        if (transactions.values.any { !it.isDeleted && it.originalTransactionId == id }) return false
-        transactions[id] = current.copy(deletedAtEpochMillis = deletedAtEpochMillis)
+        if (!activeRefundIdsByOriginal[id].isNullOrEmpty()) return false
+        val updated = current.copy(deletedAtEpochMillis = deletedAtEpochMillis)
+        deindexTransaction(current)
+        transactions[id] = updated
+        indexTransaction(updated)
         bumpRevision()
         return true
     }
@@ -82,49 +97,69 @@ class InMemoryLedgerRepository(
         val current = transactions[id] ?: return false
         if (current.deletedAtEpochMillis != expectedDeletedAtEpochMillis) return false
         val fingerprintConflict = current.importFingerprint?.let { fingerprint ->
-            transactions.values.any {
-                it.id != id && !it.isDeleted && it.importFingerprint == fingerprint
-            }
+            val ownerId = idByFingerprint[fingerprint]
+            ownerId != null && ownerId != id && transactions[ownerId]?.isDeleted == false
         } ?: false
         val originalUnavailable = current.originalTransactionId?.let { originalId ->
             transactions[originalId]?.isDeleted != false
         } ?: false
         if (fingerprintConflict || originalUnavailable) return false
-        transactions[id] = current.copy(deletedAtEpochMillis = null)
+        val updated = current.copy(deletedAtEpochMillis = null)
+        deindexTransaction(current)
+        transactions[id] = updated
+        indexTransaction(updated)
         bumpRevision()
         return true
     }
 
     override fun upsertAsset(asset: Asset) {
-        require(marketQuotes.values.filter { it.assetId == asset.id }.all {
-            it.price.currency == asset.purchasePrice.currency
-        }) { "Existing quotes must use the asset purchase currency" }
+        require(maintenanceCosts.values.all { it.assetId != asset.id || it.amount.currency == asset.purchasePrice.currency }) {
+            "Existing maintenance costs must use the asset purchase currency"
+        }
+        require(marketQuotes.values.all { it.assetId != asset.id || it.price.currency == asset.purchasePrice.currency }) {
+            "Existing quotes must use the asset purchase currency"
+        }
         assets[asset.id] = asset
         bumpRevision()
     }
 
     override fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) {
-        require(marketQuotes.values.filter { it.assetId == asset.id }.all {
-            it.price.currency == asset.purchasePrice.currency
-        }) { "Existing quotes must use the asset purchase currency" }
-        assets[asset.id] = asset
+        require(maintenanceCosts.values.all { it.assetId != asset.id || it.amount.currency == asset.purchasePrice.currency }) {
+            "Existing maintenance costs must use the asset purchase currency"
+        }
+        require(marketQuotes.values.all { it.assetId != asset.id || it.price.currency == asset.purchasePrice.currency }) {
+            "Existing quotes must use the asset purchase currency"
+        }
         if (purchaseTransaction != null) {
-            val duplicate = purchaseTransaction.importFingerprint?.let { fingerprint ->
-                transactions.values.firstOrNull {
-                    it.id != purchaseTransaction.id && it.importFingerprint == fingerprint
+            val duplicateId = purchaseTransaction.importFingerprint?.let(idByFingerprint::get)
+            if (duplicateId == null || duplicateId == purchaseTransaction.id) {
+                purchaseTransaction.originalTransactionId?.let { originalId ->
+                    require(purchaseTransaction.id != originalId) {
+                        "Transaction cannot reference itself as original"
+                    }
+                    val original = requireNotNull(transactions[originalId]) {
+                        "Refund references an unknown original transaction"
+                    }
+                    require(purchaseTransaction.isDeleted || !original.isDeleted) {
+                        "Active refund cannot reference a soft-deleted original transaction"
+                    }
                 }
-            }
-            if (duplicate == null) {
+                transactions[purchaseTransaction.id]?.let(::deindexTransaction)
                 transactions[purchaseTransaction.id] = purchaseTransaction
+                indexTransaction(purchaseTransaction)
             }
         }
+        assets[asset.id] = asset
         bumpRevision()
     }
 
     override fun findAsset(id: AssetId): Asset? = assets[id]
 
     override fun addMaintenanceCost(cost: MaintenanceCost) {
-        require(assets.containsKey(cost.assetId)) { "Cannot add maintenance cost for an unknown asset" }
+        val asset = requireNotNull(assets[cost.assetId]) { "Cannot add maintenance cost for an unknown asset" }
+        require(cost.amount.currency == asset.purchasePrice.currency) {
+            "Maintenance cost must use the asset purchase currency"
+        }
         maintenanceCosts[cost.id.value] = cost
         bumpRevision()
     }
@@ -151,11 +186,13 @@ class InMemoryLedgerRepository(
 
     override fun replaceWith(snapshot: LedgerSnapshot) {
         val nextRevision = checkedIncrement(maxOf(revision, snapshot.revision))
-        load(snapshot.copy(revision = nextRevision), preserveRevision = true)
+        load(snapshot.copy(revision = nextRevision))
     }
 
     override fun clear() {
         transactions.clear()
+        idByFingerprint.clear()
+        activeRefundIdsByOriginal.clear()
         assets.clear()
         maintenanceCosts.clear()
         usageEvents.clear()
@@ -165,46 +202,51 @@ class InMemoryLedgerRepository(
         bumpRevision()
     }
 
-    private fun load(snapshot: LedgerSnapshot, preserveRevision: Boolean) {
-        validateReferentialIntegrity(snapshot)
+    private fun load(snapshot: LedgerSnapshot) {
+        validateLedgerSnapshot(snapshot)
         transactions.clear()
+        idByFingerprint.clear()
+        activeRefundIdsByOriginal.clear()
         assets.clear()
         maintenanceCosts.clear()
         usageEvents.clear()
         marketQuotes.clear()
         importBatches.clear()
 
-        snapshot.transactions.forEach { transactions[it.id] = it }
+        snapshot.transactions.forEach { tx ->
+            transactions[tx.id] = tx
+            indexTransaction(tx)
+        }
         snapshot.assets.forEach { assets[it.id] = it }
         snapshot.maintenanceCosts.forEach { maintenanceCosts[it.id.value] = it }
         snapshot.usageEvents.forEach { usageEvents[it.id.value] = it }
         snapshot.marketQuotes.forEach { marketQuotes[it.id] = it }
         insightPreferences = snapshot.insightPreferences
         snapshot.importBatches.forEach { importBatches[it.batchId] = it }
-        revision = if (preserveRevision) snapshot.revision else checkedIncrement(snapshot.revision)
+        revision = snapshot.revision
     }
 
-    private fun validateReferentialIntegrity(snapshot: LedgerSnapshot) {
-        val assetIds = snapshot.assets.mapTo(mutableSetOf()) { it.id }
-        require(snapshot.assets.distinctBy { it.id }.size == snapshot.assets.size) { "Duplicate asset ids" }
-        require(snapshot.transactions.distinctBy { it.id }.size == snapshot.transactions.size) { "Duplicate transaction ids" }
-        require(snapshot.transactions.mapNotNull { it.importFingerprint }.distinct().size ==
-            snapshot.transactions.mapNotNull { it.importFingerprint }.size
-        ) { "Duplicate import fingerprints" }
-        require(snapshot.maintenanceCosts.all { it.assetId in assetIds }) { "Maintenance references an unknown asset" }
-        require(snapshot.usageEvents.all { it.assetId in assetIds }) { "Usage references an unknown asset" }
-        require(snapshot.marketQuotes.all { it.assetId in assetIds }) { "Quote references an unknown asset" }
-        val assetsById = snapshot.assets.associateBy { it.id }
-        require(snapshot.marketQuotes.all { quote ->
-            quote.price.currency == assetsById.getValue(quote.assetId).purchasePrice.currency
-        }) { "Quote must use the asset purchase currency" }
-        require(snapshot.importBatches.distinctBy { it.batchId }.size == snapshot.importBatches.size) {
-            "Duplicate import batch ids"
+    private fun indexTransaction(transaction: Transaction) {
+        transaction.importFingerprint?.let { idByFingerprint[it] = transaction.id }
+        if (!transaction.isDeleted) {
+            transaction.originalTransactionId?.let { originalId ->
+                activeRefundIdsByOriginal.getOrPut(originalId) { HashSet(2) }.add(transaction.id)
+            }
         }
-        val transactionIds = snapshot.transactions.mapTo(mutableSetOf()) { it.id.value }
-        snapshot.importBatches.filter { it.state == ImportBatchState.COMMITTED }.forEach { batch ->
-            require(batch.items.all { it.transactionId in transactionIds }) {
-                "Committed import batch references an unknown transaction"
+    }
+
+    private fun deindexTransaction(transaction: Transaction) {
+        transaction.importFingerprint?.let { fingerprint ->
+            if (idByFingerprint[fingerprint] == transaction.id) {
+                idByFingerprint.remove(fingerprint)
+            }
+        }
+        transaction.originalTransactionId?.let { originalId ->
+            activeRefundIdsByOriginal[originalId]?.let { refunds ->
+                refunds.remove(transaction.id)
+                if (refunds.isEmpty()) {
+                    activeRefundIdsByOriginal.remove(originalId)
+                }
             }
         }
     }

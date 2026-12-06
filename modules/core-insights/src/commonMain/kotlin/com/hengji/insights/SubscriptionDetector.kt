@@ -43,20 +43,25 @@ object SubscriptionDetector {
         currency: CurrencyCode,
         config: SubscriptionDetectorConfig = SubscriptionDetectorConfig(),
     ): List<SubscriptionCandidate> {
-        val activeTransactions = transactions.filter { !it.isDeleted }
-        val refundedIds = fullyRefundedExpenseIds(activeTransactions)
-        val expenses = activeTransactions.filter {
-            it.kind == TransactionKind.EXPENSE && it.merchant != null && it.id !in refundedIds
-        }
-        require(expenses.all { it.amount.currency == currency }) {
-            "Subscription detection cannot mix currencies"
-        }
+        val expenses = activeUnrefundedMerchantExpenses(transactions, currency)
+        return detectActive(expenses, config)
+    }
+
+    internal fun detectActive(
+        expenses: List<Transaction>,
+        config: SubscriptionDetectorConfig = SubscriptionDetectorConfig(),
+    ): List<SubscriptionCandidate> {
         return expenses.groupBy { it.merchant!!.normalizedName }.flatMap { (_, merchantRows) ->
             clusterByAmount(merchantRows, config.amountToleranceBasisPoints)
-                .mapNotNull { cluster -> candidateFor(cluster.sortedBy { it.bookedOn }, config) }
-        }.sortedWith(compareByDescending<SubscriptionCandidate> { it.confidence.basisPoints }
-            .thenByDescending { it.typicalAmount.minorUnits }
-            .thenBy { it.merchant.normalizedName })
+                .mapNotNull { cluster ->
+                    candidateFor(cluster.sortedWith(compareBy<Transaction> { it.bookedOn }.thenBy { it.id.value }), config)
+                }
+        }.sortedWith(
+            compareByDescending<SubscriptionCandidate> { it.confidence.basisPoints }
+                .thenByDescending { it.typicalAmount.minorUnits }
+                .thenBy { it.merchant.normalizedName }
+                .thenBy { it.cadence.ordinal },
+        )
     }
 
     private fun clusterByAmount(
@@ -65,14 +70,25 @@ object SubscriptionDetector {
     ): List<List<Transaction>> {
         if (rows.isEmpty()) return emptyList()
         val sorted = rows.sortedBy { it.amount.minorUnits }
+        val maxSpreadBasisPoints = (amountToleranceBasisPoints * 2).coerceAtMost(10_000L)
         val clusters = mutableListOf<MutableList<Transaction>>()
         sorted.forEach { row ->
             val current = clusters.lastOrNull()
             if (current == null) {
                 clusters += mutableListOf(row)
             } else {
-                val anchor = SpendingMetrics.medianMoney(current.map { it.amount })
-                if (withinAmountTolerance(row.amount, anchor, amountToleranceBasisPoints)) {
+                val count = current.size
+                val medianUnits = if (count % 2 == 1) {
+                    current[count / 2].amount.minorUnits
+                } else {
+                    val lower = current[count / 2 - 1].amount.minorUnits
+                    lower + (current[count / 2].amount.minorUnits - lower) / 2
+                }
+                val anchor = Money(medianUnits, row.amount.currency)
+                if (
+                    withinAmountTolerance(row.amount, anchor, amountToleranceBasisPoints) &&
+                    withinAmountTolerance(row.amount, current[0].amount, maxSpreadBasisPoints)
+                ) {
                     current += row
                 } else {
                     clusters += mutableListOf(row)
@@ -160,23 +176,27 @@ object DuplicateChargeDetector {
         transactions: Iterable<Transaction>,
         currency: CurrencyCode,
         maximumDayGap: Int = 1,
+        asOf: LocalDate? = null,
     ): List<DuplicateChargeCandidate> {
         require(maximumDayGap >= 0) { "Duplicate window cannot be negative" }
-        val activeTransactions = transactions.filter { !it.isDeleted }
-        val refundedIds = fullyRefundedExpenseIds(activeTransactions)
-        val rows = activeTransactions.filter {
-            it.kind == TransactionKind.EXPENSE && it.merchant != null && it.id !in refundedIds
-        }
-        require(rows.all { it.amount.currency == currency }) { "Duplicate detection cannot mix currencies" }
+        val rows = activeUnrefundedMerchantExpenses(transactions, currency, asOf)
+        return detectActive(rows, maximumDayGap)
+    }
+
+    internal fun detectActive(
+        rows: List<Transaction>,
+        maximumDayGap: Int = 1,
+    ): List<DuplicateChargeCandidate> {
+        require(maximumDayGap >= 0) { "Duplicate window cannot be negative" }
         data class Key(val merchant: String, val amount: Long)
         return rows.groupBy { Key(it.merchant!!.normalizedName, it.amount.minorUnits) }.flatMap { (_, matches) ->
-            val sorted = matches.sortedBy { it.bookedOn }
+            val sorted = matches.sortedWith(compareBy<Transaction> { it.bookedOn }.thenBy { it.id.value })
             val clusters = mutableListOf<MutableList<Transaction>>()
             sorted.forEach { transaction ->
                 val cluster = clusters.lastOrNull()
-                val previous = cluster?.lastOrNull()
-                if (previous != null &&
-                    transaction.bookedOn.toEpochDays() - previous.bookedOn.toEpochDays() <= maximumDayGap.toLong()
+                val anchor = cluster?.firstOrNull()
+                if (anchor != null &&
+                    transaction.bookedOn.toEpochDays() - anchor.bookedOn.toEpochDays() <= maximumDayGap.toLong()
                 ) {
                     cluster.add(transaction)
                 } else {
@@ -192,29 +212,54 @@ object DuplicateChargeDetector {
                     lastChargedOn = cluster.last().bookedOn,
                 )
             }
-        }.sortedWith(compareByDescending<DuplicateChargeCandidate> { it.amount.minorUnits }
-            .thenBy { it.merchant.normalizedName })
+        }.sortedWith(
+            compareByDescending<DuplicateChargeCandidate> { it.amount.minorUnits }
+                .thenBy { it.merchant.normalizedName }
+                .thenBy { it.firstChargedOn },
+        )
     }
 }
 
-private fun fullyRefundedExpenseIds(transactions: List<Transaction>): Set<TransactionId> {
-    val refundedByOriginal = mutableMapOf<TransactionId, Long>()
+internal fun activeUnrefundedMerchantExpenses(
+    transactions: Iterable<Transaction>,
+    currency: CurrencyCode,
+    asOf: LocalDate? = null,
+): List<Transaction> {
+    val activeTransactions = transactions.filter { !it.isDeleted && (asOf == null || it.bookedOn <= asOf) }
+    val refundedIds = fullyRefundedExpenseIds(activeTransactions)
+    val expenses = activeTransactions.filter {
+        it.kind == TransactionKind.EXPENSE && it.merchant != null && it.id !in refundedIds
+    }
+    require(expenses.all { it.amount.currency == currency }) {
+        "Detection cannot mix currencies"
+    }
+    return expenses
+}
+
+private data class OriginalRefundKey(
+    val originalId: TransactionId,
+    val currency: CurrencyCode,
+)
+
+internal fun fullyRefundedExpenseIds(transactions: List<Transaction>): Set<TransactionId> {
+    val refundedByOriginal = mutableMapOf<OriginalRefundKey, Long>()
     transactions.forEach { transaction ->
         if (transaction.kind == TransactionKind.REFUND) {
             val originalId = transaction.originalTransactionId ?: return@forEach
-            refundedByOriginal[originalId] = ExactMath.add(
-                refundedByOriginal[originalId] ?: 0L,
+            val key = OriginalRefundKey(originalId, transaction.amount.currency)
+            refundedByOriginal[key] = ExactMath.add(
+                refundedByOriginal[key] ?: 0L,
                 transaction.amount.minorUnits,
             )
         }
     }
     if (refundedByOriginal.isEmpty()) return emptySet()
-    return transactions.mapNotNull { transaction ->
+    return transactions.mapNotNullTo(mutableSetOf()) { transaction ->
         if (transaction.kind != TransactionKind.EXPENSE) {
             null
         } else {
-            val refunded = refundedByOriginal[transaction.id] ?: 0L
-            transaction.id.takeIf { refunded >= transaction.amount.minorUnits }
+            val refunded = refundedByOriginal[OriginalRefundKey(transaction.id, transaction.amount.currency)] ?: 0L
+            transaction.id.takeIf { refunded > 0L && refunded >= transaction.amount.minorUnits }
         }
-    }.toSet()
+    }
 }

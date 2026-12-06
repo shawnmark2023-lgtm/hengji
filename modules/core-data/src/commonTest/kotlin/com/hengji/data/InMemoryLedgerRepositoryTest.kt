@@ -272,6 +272,27 @@ class InMemoryLedgerRepositoryTest {
         assertFalse(repository.snapshot().marketQuotes.any { it.id == quote.id })
     }
 
+    @Test
+    fun rejectsMissingOriginalRefundAndMaintenanceCurrencyMismatch() {
+        val seed = DemoLedger.snapshot()
+        val repository = InMemoryLedgerRepository(seed)
+        val danglingRefund = importedTransaction("dangling-refund", "fp-dangling").copy(
+            kind = TransactionKind.REFUND,
+            originalTransactionId = TransactionId("nonexistent-original"),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            repository.upsertTransaction(danglingRefund)
+        }
+
+        val badMaintenance = seed.maintenanceCosts.first().copy(
+            id = com.hengji.domain.MaintenanceCostId("m-usd"),
+            amount = Money(500, CurrencyCode.USD),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            repository.addMaintenanceCost(badMaintenance)
+        }
+    }
+
     private fun importedTransaction(id: String, fingerprint: String) = Transaction(
         id = TransactionId(id),
         kind = TransactionKind.EXPENSE,

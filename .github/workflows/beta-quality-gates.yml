@@ -25,7 +25,8 @@ jobs:
           java-version: "21"
           cache: gradle
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
-      - name: Resolve all locked project dependencies in strict mode
+        with:
+          packages: platform-tools
         run: ./gradlew resolveAllDependencies --dependency-verification strict --no-configuration-cache --stacktrace
       - name: Resolve all locked quality-harness dependencies in strict mode
         run: ./gradlew -p quality/harness resolveAllDependencies --dependency-verification strict --no-configuration-cache --stacktrace
@@ -44,7 +45,7 @@ jobs:
       - name: Run static formatting, architecture, release, and supply-chain guards
         run: >-
           python scripts/quality/run_quality.py
-          --gates formatting architecture release-guards apple-readiness reproducibility supply-chain-inventory
+          --gates formatting architecture release-guards apple-readiness harmony-readiness reproducibility supply-chain-inventory
           --output-dir quality-evidence
       - name: Upload static evidence
         if: always()
@@ -93,6 +94,8 @@ jobs:
         with:
           python-version: "3.12"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools
       - name: Enforce committed line and branch thresholds
         run: python scripts/quality/run_quality.py --gates coverage --output-dir quality-evidence
       - name: Upload coverage evidence and report
@@ -129,6 +132,8 @@ jobs:
           python-version: "3.12"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         if: matrix.target == 'android'
+        with:
+          packages: platform-tools
       - name: Build twice from one source snapshot and compare normalized archive content
         run: python scripts/quality/reproducible_build.py --target ${{ matrix.target }} --output quality-evidence/reproducible-${{ matrix.target }}.json
       - name: Upload reproducibility evidence

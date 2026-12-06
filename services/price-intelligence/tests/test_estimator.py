@@ -82,6 +82,42 @@ class EstimatorTest(unittest.TestCase):
         self.assertEqual(1, result.rejected_count)
         self.assertLess(result.upper_quartile_minor or 0, 11_000)
 
+    def test_rejects_quotes_older_than_90_days_and_huge_integers(self) -> None:
+        base = replace(demo_quotes()[0], shipping_minor=0)
+        stale = replace(base, provider_id="stale", observed_at=datetime(2026, 4, 1, tzinfo=timezone.utc))
+        fresh = replace(base, provider_id="fresh", observed_at=datetime(2026, 5, 1, tzinfo=timezone.utc))
+        request = EstimateRequest(
+            currency="CNY",
+            as_of=datetime(2026, 7, 15, tzinfo=timezone.utc),
+            quotes=(stale, fresh),
+        )
+        result = estimate_price(request)
+        self.assertEqual(1, result.sample_count)
+        self.assertEqual(1, result.rejected_count)
+
+        with self.assertRaises(ValueError):
+            EstimateRequest.from_dict(
+                {
+                    "currency": "CNY",
+                    "asOf": "2026-07-15T00:00:00Z",
+                    "quotes": [
+                        {
+                            "providerId": "p1",
+                            "title": "too big",
+                            "condition": "good",
+                            "priceMinor": 10**25,
+                            "shippingMinor": 0,
+                            "currency": "CNY",
+                            "observedAt": "2026-07-10T00:00:00Z",
+                            "matchConfidence": 0.9,
+                            "provenance": "manual",
+                            "isLive": False,
+                            "disclosure": "manual",
+                        }
+                    ],
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

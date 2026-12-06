@@ -232,18 +232,35 @@ class ReviewedDocumentBatchParser {
                 continue
             }
             val date = activeDate
-                ?: lines.subList(index + 1, (index + 4).coerceAtMost(lines.size))
-                    .firstNotNullOfOrNull { parseDate(it, asOf) }
+                ?: run {
+                    var found: LocalDate? = null
+                    val limit = (index + 4).coerceAtMost(lines.size)
+                    for (lookahead in (index + 1) until limit) {
+                        val candidateLine = lines[lookahead]
+                        if (parseAmount(candidateLine) != null) break
+                        val parsed = parseDate(candidateLine, asOf)
+                        if (parsed != null) {
+                            found = parsed
+                            break
+                        }
+                    }
+                    found
+                }
                 ?: asOf.takeIf { allowDefaultDate }
             val merchant = merchant(lines, index, amount.matchStart)
             if (date == null || merchant == null) {
                 skipped++
                 continue
             }
-            val rowContext = lines.subList(
-                (index - 1).coerceAtLeast(0),
-                (index + 2).coerceAtMost(lines.size),
-            ).joinToString(" ")
+            val rowContext = buildString {
+                if (index > 0 && parseAmount(lines[index - 1]) == null) {
+                    append(lines[index - 1]).append(' ')
+                }
+                append(line)
+                if (index + 1 < lines.size && parseAmount(lines[index + 1]) == null) {
+                    append(' ').append(lines[index + 1])
+                }
+            }
             val candidate = ReviewedDocumentBatchCandidate(
                 merchant = merchant,
                 amountMinor = amount.minorUnits,
@@ -325,8 +342,10 @@ class ReviewedDocumentBatchParser {
             }.getOrNull()
         }
         val partial = MONTH_DAY.find(raw) ?: return null
-        val month = partial.groupValues[1].toInt()
-        val day = partial.groupValues[2].toInt()
+        val monthStr = partial.groupValues[1].ifEmpty { partial.groupValues[3] }
+        val dayStr = partial.groupValues[2].ifEmpty { partial.groupValues[4] }
+        val month = monthStr.toInt()
+        val day = dayStr.toInt()
         val currentYear = runCatching { LocalDate(asOf.year, month, day) }.getOrNull() ?: return null
         return if (currentYear.toEpochDays() - asOf.toEpochDays() > FUTURE_DATE_TOLERANCE_DAYS) {
             runCatching { LocalDate(asOf.year - 1, month, day) }.getOrNull()
@@ -350,9 +369,9 @@ class ReviewedDocumentBatchParser {
 
     private fun String.cleanMerchant(): String? =
         filterNot(Char::isISOControl)
-            .replace(Regex("^[•·▪▫◆◇>-]+"), "")
-            .replace(Regex("^(?:商户|商家|收款方|交易对方|商品|merchant)\\s*[:：]\\s*", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s+"), " ")
+            .replace(LEADING_BULLETS_REGEX, "")
+            .replace(MERCHANT_LABEL_PREFIX_REGEX, "")
+            .replace(WHITESPACE_REGEX, " ")
             .trim(' ', ':', '：', '-', '—')
             .take(80)
             .takeIf { value -> value.length >= 2 && value.any(Char::isLetterOrDigit) }
@@ -368,7 +387,10 @@ class ReviewedDocumentBatchParser {
         const val FUTURE_DATE_TOLERANCE_DAYS = 31L
         val DATE_PROBE = LocalDate(2026, 6, 15)
         val FULL_DATE = Regex("""(?<![0-9])(20[0-9]{2})[-/.年](0?[1-9]|1[0-2])[-/.月](0?[1-9]|[12][0-9]|3[01])日?(?![0-9])""")
-        val MONTH_DAY = Regex("""(?<![0-9])(?:周[一二三四五六日天]\s*)?(0?[1-9]|1[0-2])[-/.月](0?[1-9]|[12][0-9]|3[01])日?(?![0-9])""")
+        val MONTH_DAY = Regex("""(?<![0-9¥￥$])(?:周[一二三四五六日天]\s*)?(?:(0?[1-9]|1[0-2])月(0?[1-9]|[12][0-9]|3[01])日?|(0?[1-9]|1[0-2])[-/](0?[1-9]|[12][0-9]|3[01]))(?![0-9])""")
+        val LEADING_BULLETS_REGEX = Regex("^[•·▪▫◆◇>-]+")
+        val MERCHANT_LABEL_PREFIX_REGEX = Regex("^(?:商户|商家|收款方|交易对方|商品|merchant)\\s*[:：]\\s*", RegexOption.IGNORE_CASE)
+        val WHITESPACE_REGEX = Regex("\\s+")
         val TODAY = Regex("""(?:^|\s)今天(?:\s|$)""")
         val YESTERDAY = Regex("""(?:^|\s)昨天(?:\s|$)""")
         val DAY_BEFORE_YESTERDAY = Regex("""(?:^|\s)前天(?:\s|$)""")

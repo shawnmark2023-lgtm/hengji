@@ -97,6 +97,15 @@ class ProtectedLedgerRepository private constructor(
             if (duplicate != null) {
                 current to UpsertTransactionResult.DUPLICATE_IMPORT_SKIPPED
             } else {
+                transaction.originalTransactionId?.let { originalId ->
+                    val original = requireNotNull(current.transactions.firstOrNull { it.id == originalId }) {
+                        "Refund references an unknown original transaction"
+                    }
+                    require(transaction.id != originalId) { "Transaction cannot reference itself as original" }
+                    require(transaction.isDeleted || !original.isDeleted) {
+                        "Active refund cannot reference a soft-deleted original transaction"
+                    }
+                }
                 val existed = current.transactions.any { it.id == transaction.id }
                 val updated = current.transactions
                     .filterNot { it.id == transaction.id }
@@ -165,9 +174,12 @@ class ProtectedLedgerRepository private constructor(
 
     override suspend fun upsertAsset(asset: Asset) {
         mutate<Unit> { current ->
-            require(current.marketQuotes.filter { it.assetId == asset.id }.all {
-                it.price.currency == asset.purchasePrice.currency
-            }) { "Existing quotes must use the asset purchase currency" }
+            require(current.maintenanceCosts.all { it.assetId != asset.id || it.amount.currency == asset.purchasePrice.currency }) {
+                "Existing maintenance costs must use the asset purchase currency"
+            }
+            require(current.marketQuotes.all { it.assetId != asset.id || it.price.currency == asset.purchasePrice.currency }) {
+                "Existing quotes must use the asset purchase currency"
+            }
             current.copy(
                 revision = checkedNextRevision(current.revision),
                 assets = current.assets.filterNot { it.id == asset.id } + asset,
@@ -177,9 +189,12 @@ class ProtectedLedgerRepository private constructor(
 
     override suspend fun upsertAssetWithOptionalTransaction(asset: Asset, purchaseTransaction: Transaction?) {
         mutate<Unit> { current ->
-            require(current.marketQuotes.filter { it.assetId == asset.id }.all {
-                it.price.currency == asset.purchasePrice.currency
-            }) { "Existing quotes must use the asset purchase currency" }
+            require(current.maintenanceCosts.all { it.assetId != asset.id || it.amount.currency == asset.purchasePrice.currency }) {
+                "Existing maintenance costs must use the asset purchase currency"
+            }
+            require(current.marketQuotes.all { it.assetId != asset.id || it.price.currency == asset.purchasePrice.currency }) {
+                "Existing quotes must use the asset purchase currency"
+            }
             val updatedTransactions = if (purchaseTransaction != null) {
                 val duplicate = purchaseTransaction.importFingerprint?.let { fingerprint ->
                     current.transactions.firstOrNull {
@@ -209,8 +224,11 @@ class ProtectedLedgerRepository private constructor(
 
     override suspend fun addMaintenanceCost(cost: MaintenanceCost) {
         mutate<Unit> { current ->
-            require(current.assets.any { it.id == cost.assetId }) {
+            val asset = requireNotNull(current.assets.firstOrNull { it.id == cost.assetId }) {
                 "Cannot add maintenance cost for an unknown asset"
+            }
+            require(cost.amount.currency == asset.purchasePrice.currency) {
+                "Maintenance cost must use the asset purchase currency"
             }
             current.copy(
                 revision = checkedNextRevision(current.revision),
@@ -304,7 +322,7 @@ class ProtectedLedgerRepository private constructor(
         batchId: String,
         rolledBackAtEpochMillis: Long,
     ): RollbackImportBatchResult {
-        require(batchId.matches(Regex("[A-Za-z0-9_-]{8,80}"))) { "Invalid import batch id" }
+        require(batchId.matches(IMPORT_BATCH_ID_REGEX)) { "Invalid import batch id" }
         require(rolledBackAtEpochMillis >= 0) { "Rollback time cannot be negative" }
         return mutate { current ->
             val batch = requireNotNull(current.importBatches.firstOrNull { it.batchId == batchId }) {
@@ -345,7 +363,6 @@ class ProtectedLedgerRepository private constructor(
     }
 
     override suspend fun replaceWith(snapshot: LedgerSnapshot) {
-        validateLedgerSnapshot(snapshot)
         mutate<Unit> { current ->
             snapshot.copy(
                 revision = checkedNextRevision(maxOf(current.revision, snapshot.revision)),
@@ -394,7 +411,6 @@ class ProtectedLedgerRepository private constructor(
             ?: throw StorageProtectionException("Encrypted ledger disappeared; plaintext fallback is forbidden")
         if (stored != currentEnvelope) {
             val restored = codec.restoreEnvelope(stored)
-            validateLedgerSnapshot(restored)
             currentEnvelope = stored
             currentSnapshot = restored
         }
@@ -421,7 +437,6 @@ class ProtectedLedgerRepository private constructor(
             if (existingEnvelope != null) {
                 val sourceSnapshot = plaintextSource?.snapshotForMigration()
                 val restored = codec.restoreEnvelope(existingEnvelope)
-                validateLedgerSnapshot(restored)
                 if (plaintextSource != null) {
                     if (sourceSnapshot != null && restored != sourceSnapshot) {
                         throw PlaintextLedgerMigrationConflictException()
@@ -487,12 +502,19 @@ class ProtectedLedgerRepository private constructor(
             val initial = sourceSnapshot ?: emptyLedgerSnapshot()
             validateLedgerSnapshot(initial)
             val candidateEnvelope = codec.exportEnvelope(initial)
-            store.compareAndSwap(null, candidateEnvelope)
+            val didInsertInitial = store.compareAndSwap(null, candidateEnvelope)
 
-            val committedEnvelope = store.readEnvelope()
-                ?: throw StorageProtectionException("Encrypted ledger initialization did not commit")
-            val committedSnapshot = codec.restoreEnvelope(committedEnvelope)
-            validateLedgerSnapshot(committedSnapshot)
+            val committedEnvelope = if (didInsertInitial) {
+                candidateEnvelope
+            } else {
+                store.readEnvelope()
+                    ?: throw StorageProtectionException("Encrypted ledger initialization did not commit")
+            }
+            val committedSnapshot = if (didInsertInitial) {
+                initial
+            } else {
+                codec.restoreEnvelope(committedEnvelope)
+            }
             if (sourceSnapshot != null) {
                 if (committedSnapshot != sourceSnapshot) throw PlaintextLedgerMigrationConflictException()
                 plaintextSource.retireAfterVerifiedMigration()
@@ -537,7 +559,7 @@ private suspend fun markInitializationReady(
     }
 }
 
-private fun LedgerSnapshot.visible(includeDeleted: Boolean): LedgerSnapshot =
+internal fun LedgerSnapshot.visible(includeDeleted: Boolean): LedgerSnapshot =
     if (includeDeleted) this else copy(transactions = transactions.filterNot { it.isDeleted })
 
 private fun emptyLedgerSnapshot() = LedgerSnapshot(
@@ -551,26 +573,58 @@ private fun emptyLedgerSnapshot() = LedgerSnapshot(
 
 internal fun validateLedgerSnapshot(snapshot: LedgerSnapshot) {
     require(snapshot.revision >= 0) { "Ledger revision cannot be negative" }
-    val assetIds = snapshot.assets.mapTo(mutableSetOf()) { it.id }
-    val transactionIds = snapshot.transactions.mapTo(mutableSetOf()) { it.id.value }
-    require(assetIds.size == snapshot.assets.size) { "Duplicate asset ids" }
-    require(transactionIds.size == snapshot.transactions.size) { "Duplicate transaction ids" }
-    require(snapshot.transactions.mapNotNull { it.importFingerprint }.distinct().size ==
-        snapshot.transactions.mapNotNull { it.importFingerprint }.size
-    ) { "Duplicate import fingerprints" }
-    require(snapshot.maintenanceCosts.all { it.assetId in assetIds }) { "Maintenance references an unknown asset" }
-    require(snapshot.usageEvents.all { it.assetId in assetIds }) { "Usage references an unknown asset" }
-    require(snapshot.marketQuotes.all { it.assetId in assetIds }) { "Quote references an unknown asset" }
-    val assetsById = snapshot.assets.associateBy { it.id }
-    require(snapshot.marketQuotes.all { quote ->
-        quote.price.currency == assetsById.getValue(quote.assetId).purchasePrice.currency
-    }) { "Quote must use the asset purchase currency" }
-    require(snapshot.importBatches.distinctBy { it.batchId }.size == snapshot.importBatches.size) {
-        "Duplicate import batch ids"
+    val assetsById = HashMap<AssetId, Asset>(snapshot.assets.size * 2 + 1)
+    for (asset in snapshot.assets) {
+        require(assetsById.put(asset.id, asset) == null) { "Duplicate asset ids" }
     }
-    snapshot.importBatches.filter { it.state == ImportBatchState.COMMITTED }.forEach { batch ->
-        require(batch.items.all { it.transactionId in transactionIds }) {
-            "Committed import batch references an unknown transaction"
+    val transactionsById = HashMap<TransactionId, Transaction>(snapshot.transactions.size * 2 + 1)
+    val seenFingerprints = HashSet<String>(snapshot.transactions.size * 2 + 1)
+    for (tx in snapshot.transactions) {
+        require(transactionsById.put(tx.id, tx) == null) { "Duplicate transaction ids" }
+        tx.importFingerprint?.let { fp ->
+            require(seenFingerprints.add(fp)) { "Duplicate import fingerprints" }
+        }
+    }
+    for (tx in snapshot.transactions) {
+        val originalId = tx.originalTransactionId ?: continue
+        require(originalId != tx.id) { "Transaction cannot reference itself as original" }
+        val original = requireNotNull(transactionsById[originalId]) {
+            "Refund references an unknown original transaction"
+        }
+        require(tx.isDeleted || !original.isDeleted) {
+            "Active refund cannot reference a soft-deleted original transaction"
+        }
+    }
+    val seenMaintenanceIds = HashSet<String>(snapshot.maintenanceCosts.size * 2 + 1)
+    for (cost in snapshot.maintenanceCosts) {
+        require(seenMaintenanceIds.add(cost.id.value)) { "Duplicate maintenance cost ids" }
+        val asset = requireNotNull(assetsById[cost.assetId]) { "Maintenance references an unknown asset" }
+        require(cost.amount.currency == asset.purchasePrice.currency) {
+            "Maintenance cost must use the asset purchase currency"
+        }
+    }
+    val seenUsageIds = HashSet<String>(snapshot.usageEvents.size * 2 + 1)
+    for (event in snapshot.usageEvents) {
+        require(seenUsageIds.add(event.id.value)) { "Duplicate usage event ids" }
+        require(event.assetId in assetsById) { "Usage references an unknown asset" }
+    }
+    val seenQuoteIds = HashSet<String>(snapshot.marketQuotes.size * 2 + 1)
+    for (quote in snapshot.marketQuotes) {
+        require(seenQuoteIds.add(quote.id)) { "Duplicate market quote ids" }
+        val asset = requireNotNull(assetsById[quote.assetId]) { "Quote references an unknown asset" }
+        require(quote.price.currency == asset.purchasePrice.currency) {
+            "Quote must use the asset purchase currency"
+        }
+    }
+    val seenBatchIds = HashSet<String>(snapshot.importBatches.size * 2 + 1)
+    for (batch in snapshot.importBatches) {
+        require(seenBatchIds.add(batch.batchId)) { "Duplicate import batch ids" }
+        if (batch.state == ImportBatchState.COMMITTED) {
+            for (item in batch.items) {
+                require(TransactionId(item.transactionId) in transactionsById) {
+                    "Committed import batch references an unknown transaction"
+                }
+            }
         }
     }
 }

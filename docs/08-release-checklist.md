@@ -6,7 +6,7 @@
 
 ## 当前已验证基础
 
-- [x] Room KMP/bundled SQLite 跨重启持久化、schema v3、备份/恢复、批次回滚。
+- [x] Room KMP/bundled SQLite 跨重启持久化、导出恢复 schema v6（Room DB v7）、备份/恢复、批次回滚。
 - [x] 自动架构/secret/沙箱/Apple readiness 门禁、216 个 Desktop Kotlin 测试、63 个 Android host 测试、8 类畸形导入、10 万流水开发基线。
 - [x] Android lint、Debug APK 与未签名 R8 Release 构建；API 36 上平台入口、AndroidKeyStore、Compose 自动无障碍、内置模型和分片长图 OCR 5/5。
 - [x] Windows/Android 关键 UI 自动化覆盖导入整批回滚、导出、恢复、清除、删除确认与 8 秒撤销、360dp/200%、深色和 Reduce Motion；Windows 另覆盖 Tab/Enter。

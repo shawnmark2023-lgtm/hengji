@@ -56,3 +56,16 @@ object MIGRATION_5_6 : Migration(5, 6) {
         )
     }
 }
+
+object MIGRATION_6_7 : Migration(6, 7) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_transactions_originalTransactionId_deletedAtEpochMillis` " +
+                "ON `transactions` (`originalTransactionId`, `deletedAtEpochMillis`)",
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_transactions_bookedOn_id` " +
+                "ON `transactions` (`bookedOn`, `id`)",
+        )
+    }
+}

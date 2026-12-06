@@ -89,6 +89,27 @@ class StorageSecurityTest {
         assertTrue(provider.material != null)
         assertFailsWith<IllegalStateException> { provider.material!!.copyBytes() }
     }
+
+    @Test
+    fun cipherPayloadValueEqualityAndSchemaVersionAadBindingFailClosed() = runSuspend {
+        val cipher = Aes256GcmPayloadCipher()
+        val a = CipherPayload(cipher.algorithmId, ByteArray(12) { 3 }, ByteArray(16) { 4 })
+        val b = CipherPayload(cipher.algorithmId, ByteArray(12) { 3 }, ByteArray(16) { 4 })
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+
+        val codec = ProtectedLedgerPayloadCodec("ledger-schema", FixedKeyProvider(), cipher)
+        val envelope = codec.exportEnvelope(DemoLedger.snapshot())
+        assertTrue("\"payloadSchemaVersion\":$LEDGER_EXPORT_SCHEMA_VERSION" in envelope)
+
+        val tampered = envelope.replace(
+            "\"payloadSchemaVersion\":$LEDGER_EXPORT_SCHEMA_VERSION",
+            "\"payloadSchemaVersion\":5",
+        )
+        assertFailsWith<StorageProtectionException> {
+            runSuspend { codec.restoreEnvelope(tampered) }
+        }
+    }
 }
 
 private object MissingKeyProvider : DatabaseKeyProvider {

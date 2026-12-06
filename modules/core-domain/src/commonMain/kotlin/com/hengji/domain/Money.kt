@@ -8,6 +8,14 @@ data class CurrencyCode(val value: String) {
         }
     }
 
+    /** Returns ISO minor-unit decimal places (`0` for JPY/KRW/VND, `3` for KWD/BHD, `2` by default). */
+    fun minorUnitScale(): Int = when (value) {
+        "JPY", "KRW", "CLP", "VND", "ISK", "PYG", "UGX", "RWF", "XOF", "XAF", "XPF" -> 0
+        "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" -> 3
+        "CLF" -> 4
+        else -> 2
+    }
+
     companion object {
         val CNY = CurrencyCode("CNY")
         val USD = CurrencyCode("USD")
@@ -169,6 +177,7 @@ object ExactMath {
 
     /** Multiplies a remainder by a non-negative value as a quotient/remainder pair using binary addition. */
     private fun multiplyRemainder(remainder: Long, multiplier: Long, divisor: Long): DivMod {
+        if (remainder == 0L || multiplier == 0L) return DivMod(0, 0)
         var remainingMultiplier = multiplier
         var accumulated = DivMod(0, 0)
         var addend = DivMod(0, remainder)

@@ -69,6 +69,8 @@ jobs:
         with:
           python-version: "3.12"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools
       - name: Test Android data boundary and assemble debug APK
         run: |
           echo "GATE_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
@@ -215,3 +217,36 @@ jobs:
             apps/client/build/compose/binaries/main/msi/*.msi
             quality-evidence/
           if-no-files-found: ignore
+
+  harmony-core:
+    name: HarmonyOS NEXT core TypeScript checks and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: services/connector-gateway/package-lock.json
+      - name: Install TypeScript toolchain without scripts
+        working-directory: services/connector-gateway
+        run: npm ci --ignore-scripts
+      - name: Run HarmonyOS readiness check
+        run: python scripts/quality/run_quality.py --gates harmony-readiness --output-dir quality-evidence
+      - name: Compile and run HarmonyOS TypeScript core tests
+        run: |
+          mkdir -p /tmp/hengji-harmony-test
+          ./services/connector-gateway/node_modules/.bin/tsc \
+            --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop \
+            --typeRoots ./services/connector-gateway/node_modules/@types \
+            --outDir /tmp/hengji-harmony-test \
+            apps/client/harmonyApp/entry/src/main/ets/core/MoneyCore.ts \
+            apps/client/harmonyApp/entry/src/main/ets/core/LedgerModels.ts \
+            apps/client/harmonyApp/entry/src/main/ets/core/HarmonyBillImporter.ts \
+            apps/client/harmonyApp/entry/src/main/ets/core/HarmonyInsightsEngine.ts \
+            apps/client/harmonyApp/test/harmony_core.test.ts
+          node --test /tmp/hengji-harmony-test/test/harmony_core.test.js

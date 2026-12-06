@@ -212,4 +212,47 @@ describe('HarmonyOS Backup Codec, Atomic Batch Rollback & Insights', () => {
     assert.equal(rolledBack.removedCount, 7);
     assert.equal(rolledBack.nextSnapshot.transactions.length, 0);
   });
+
+  it('enforces schema v6, UTF-8 byte checks, tab formula escaping, comma grouping, and multi-tier subscriptions', () => {
+    const empty = createEmptySnapshot();
+    assert.equal(empty.schemaVersion, 6);
+    assert.equal(MinorUnitsParser.parse('1,23.45', 'CNY'), null);
+    assert.equal(MinorUnitsParser.parse('+-12.00', 'CNY'), null);
+    assert.equal(MinorUnitsParser.parse('1,234.56', 'CNY'), 123456);
+
+    const exported = HarmonyLedgerCsvExporter.exportCsv([
+      {
+        id: 'tab-tx',
+        kind: 'EXPENSE',
+        amount: { minorUnits: 1500, currency: 'JPY' },
+        bookedOn: '2026-07-15',
+        categoryId: 'dining',
+        merchant: { displayName: '\t=CMD()', normalizedName: '=cmd()' },
+        source: 'MANUAL',
+        note: null,
+        originalTransactionId: null,
+        importFingerprint: null,
+        deletedAtEpochMillis: null,
+      },
+    ]);
+    assert.ok(exported.includes("'\t=CMD()"));
+    assert.ok(exported.includes(',1500,JPY,'));
+
+    assert.throws(
+      () => HarmonyTransactionImporter.inspectCsv(`a,b\n${'汉'.repeat(200)},1`, 'big.csv', false, { maxBytes: 300, maxRows: 100, maxColumns: 10, maxCellCharacters: 4096 }),
+      /大小限制/
+    );
+
+    const multiTier = createEmptySnapshot();
+    multiTier.transactions = [
+      { id: 'm1', kind: 'EXPENSE', amount: { minorUnits: 1800, currency: 'CNY' }, bookedOn: '2026-01-01', categoryId: 'digital', merchant: { displayName: 'CloudCo', normalizedName: 'cloudco' }, source: 'MANUAL', note: null, originalTransactionId: null, importFingerprint: null, deletedAtEpochMillis: null },
+      { id: 'm2', kind: 'EXPENSE', amount: { minorUnits: 1800, currency: 'CNY' }, bookedOn: '2026-02-01', categoryId: 'digital', merchant: { displayName: 'CloudCo', normalizedName: 'cloudco' }, source: 'MANUAL', note: null, originalTransactionId: null, importFingerprint: null, deletedAtEpochMillis: null },
+      { id: 'm3', kind: 'EXPENSE', amount: { minorUnits: 1800, currency: 'CNY' }, bookedOn: '2026-03-01', categoryId: 'digital', merchant: { displayName: 'CloudCo', normalizedName: 'cloudco' }, source: 'MANUAL', note: null, originalTransactionId: null, importFingerprint: null, deletedAtEpochMillis: null },
+      { id: 'w1', kind: 'EXPENSE', amount: { minorUnits: 500, currency: 'CNY' }, bookedOn: '2026-03-02', categoryId: 'digital', merchant: { displayName: 'CloudCo', normalizedName: 'cloudco' }, source: 'MANUAL', note: null, originalTransactionId: null, importFingerprint: null, deletedAtEpochMillis: null },
+      { id: 'w2', kind: 'EXPENSE', amount: { minorUnits: 500, currency: 'CNY' }, bookedOn: '2026-03-09', categoryId: 'digital', merchant: { displayName: 'CloudCo', normalizedName: 'cloudco' }, source: 'MANUAL', note: null, originalTransactionId: null, importFingerprint: null, deletedAtEpochMillis: null },
+      { id: 'w3', kind: 'EXPENSE', amount: { minorUnits: 500, currency: 'CNY' }, bookedOn: '2026-03-16', categoryId: 'digital', merchant: { displayName: 'CloudCo', normalizedName: 'cloudco' }, source: 'MANUAL', note: null, originalTransactionId: null, importFingerprint: null, deletedAtEpochMillis: null },
+    ];
+    const analyzed = HarmonyInsightsEngine.analyze(multiTier, '2026-04-01');
+    assert.equal(analyzed.subscriptions.length, 2);
+  });
 });

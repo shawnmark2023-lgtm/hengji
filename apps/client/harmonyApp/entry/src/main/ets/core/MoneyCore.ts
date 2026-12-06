@@ -151,25 +151,28 @@ export class MinorUnitsParser {
         break;
       }
     }
-    body = body.replace(/,/g, '');
-    const normalizedValue = `${signPrefix}${body}`;
+    if (body.length === 0 || body.startsWith('-') || body.startsWith('+')) {
+      return null;
+    }
     if (encoding === 'MINOR_UNITS') {
-      if (!/^[+-]?\d+$/.test(normalizedValue)) {
+      const compact = body.replace(/,/g, '');
+      const normalizedMinor = `${signPrefix}${compact}`;
+      if (!/^[+-]?\d+$/.test(normalizedMinor)) {
         return null;
       }
-      const parsedInt = Number(normalizedValue);
+      const parsedInt = Number(normalizedMinor);
       if (!Number.isSafeInteger(parsedInt)) {
         return null;
       }
       return Math.abs(parsedInt);
     }
-    const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(normalizedValue);
-    if (match === null) {
+    const groupedMatch = /^([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?$/.exec(body);
+    if (groupedMatch === null) {
       return null;
     }
     const scale = currencyScale(currency);
-    const wholePart = match[2];
-    const fractionPart = match[3] !== undefined ? match[3] : '';
+    const wholePart = groupedMatch[1].replace(/,/g, '');
+    const fractionPart = groupedMatch[2] !== undefined ? groupedMatch[2] : '';
     if (fractionPart.length > scale) {
       return null;
     }

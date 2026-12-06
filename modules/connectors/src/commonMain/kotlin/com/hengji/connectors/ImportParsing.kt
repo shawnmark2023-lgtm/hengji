@@ -39,17 +39,44 @@ object StableTransactionFingerprint {
         return "hj1_${first.toString(16).padStart(16, '0')}${second.toString(16).padStart(16, '0')}"
     }
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     private fun normalizeText(value: String?): String =
-        value.orEmpty().trim().lowercase().replace(Regex("\\s+"), " ")
+        value.orEmpty().trim().lowercase().replace(WHITESPACE_REGEX, " ")
 
     private fun fnv1a64(value: String, seed: ULong): ULong {
         var hash = seed
-        value.encodeToByteArray().forEach { byte ->
-            hash = hash xor byte.toUByte().toULong()
-            hash *= 0x100000001b3UL
+        var index = 0
+        val length = value.length
+        while (index < length) {
+            val ch = value[index].code
+            when {
+                ch < 0x80 -> hash = updateFnv(hash, ch)
+                ch < 0x800 -> {
+                    hash = updateFnv(hash, 0xC0 or (ch shr 6))
+                    hash = updateFnv(hash, 0x80 or (ch and 0x3F))
+                }
+                ch in 0xD800..0xDBFF && index + 1 < length && value[index + 1].code in 0xDC00..0xDFFF -> {
+                    val codePoint = 0x10000 + ((ch - 0xD800) shl 10) + (value[index + 1].code - 0xDC00)
+                    index += 1
+                    hash = updateFnv(hash, 0xF0 or (codePoint shr 18))
+                    hash = updateFnv(hash, 0x80 or ((codePoint shr 12) and 0x3F))
+                    hash = updateFnv(hash, 0x80 or ((codePoint shr 6) and 0x3F))
+                    hash = updateFnv(hash, 0x80 or (codePoint and 0x3F))
+                }
+                else -> {
+                    hash = updateFnv(hash, 0xE0 or (ch shr 12))
+                    hash = updateFnv(hash, 0x80 or ((ch shr 6) and 0x3F))
+                    hash = updateFnv(hash, 0x80 or (ch and 0x3F))
+                }
+            }
+            index += 1
         }
         return hash
     }
+
+    private fun updateFnv(hash: ULong, byteValue: Int): ULong =
+        (hash xor (byteValue and 0xFF).toULong()) * 0x100000001b3UL
 }
 
 object MinorUnitsParser {
@@ -60,10 +87,15 @@ object MinorUnitsParser {
         "CNY" to 2, "USD" to 2, "EUR" to 2, "GBP" to 2,
     )
 
+    private val DECIMAL_WITH_GROUPING_REGEX = Regex("^([+-]?)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.([0-9]+))?$")
+
     fun parse(raw: String, currency: String, encoding: AmountEncoding): Long? {
         val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
         val unwrapped = if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
-            "-${trimmed.substring(1, trimmed.length - 1).trim()}"
+            val inner = trimmed.substring(1, trimmed.length - 1).trim()
+            if (inner.startsWith("-") || inner.startsWith("+")) return null
+            "-$inner"
         } else {
             trimmed
         }
@@ -85,17 +117,17 @@ object MinorUnitsParser {
             .removePrefix("€")
             .removePrefix("£")
             .trim()
-            .replace(",", "")
-        val value = signPrefix + unsignedBody
+        if (unsignedBody.isEmpty() || unsignedBody.startsWith("-") || unsignedBody.startsWith("+")) return null
         if (encoding == AmountEncoding.MINOR_UNITS) {
-            return value.toLongOrNull()?.let { if (it == Long.MIN_VALUE) null else kotlin.math.abs(it) }
+            val compact = unsignedBody.replace(",", "")
+            return (signPrefix + compact).toLongOrNull()?.let { if (it == Long.MIN_VALUE) null else kotlin.math.abs(it) }
         }
-        val match = Regex("^([+-]?)(\\d+)(?:\\.(\\d+))?$").matchEntire(value) ?: return null
+        val match = DECIMAL_WITH_GROUPING_REGEX.matchEntire(unsignedBody) ?: return null
         val scale = scales[currency] ?: 2
         val fraction = match.groupValues[3]
         if (fraction.length > scale) return null
         val factor = powerOfTen(scale) ?: return null
-        val whole = match.groupValues[2].toLongOrNull() ?: return null
+        val whole = match.groupValues[2].replace(",", "").toLongOrNull() ?: return null
         val fractionMinor = fraction.padEnd(scale, '0').ifEmpty { "0" }.toLongOrNull() ?: return null
         return try {
             MathCompat.addExact(MathCompat.multiplyExact(whole, factor), fractionMinor)
@@ -150,10 +182,10 @@ object ChineseBillCsvNormalizer {
                 break
             }
         }
-        if (headerIndex <= 0) return content
+        if (headerIndex <= 0) return clean
         val preamble = lines.subList(0, headerIndex).joinToString("\n")
         val looksLikeChineseBill = preambleMarkers.any { marker -> preamble.contains(marker) }
-        if (!looksLikeChineseBill) return content
+        if (!looksLikeChineseBill) return clean
         return lines.subList(headerIndex, lines.size)
             .filterNot { line ->
                 val trimmed = line.trim()
@@ -281,9 +313,29 @@ internal object JsonDocumentParser {
 }
 
 private fun enforceSize(content: String, limits: ImportLimits) {
-    if (content.encodeToByteArray().size > limits.maxBytes) {
+    if (content.length > limits.maxBytes || (content.length > limits.maxBytes / 3 && utf8ByteLength(content) > limits.maxBytes)) {
         fail(ImportErrorCode.FILE_TOO_LARGE, "Import exceeds ${limits.maxBytes} bytes")
     }
+}
+
+private fun utf8ByteLength(text: CharSequence): Int {
+    var bytes = 0
+    var index = 0
+    val length = text.length
+    while (index < length) {
+        val code = text[index].code
+        bytes += when {
+            code < 0x80 -> 1
+            code < 0x800 -> 2
+            code in 0xD800..0xDBFF && index + 1 < length && text[index + 1].code in 0xDC00..0xDFFF -> {
+                index += 1
+                4
+            }
+            else -> 3
+        }
+        index += 1
+    }
+    return bytes
 }
 
 private fun fail(code: ImportErrorCode, message: String): Nothing =
@@ -355,7 +407,7 @@ class TransactionImporter(
             issues += ImportIssue(ImportErrorCode.INVALID_DATE, "Use YYYY-MM-DD or an ISO-8601 timestamp", rowNumber, mapping.occurredAt)
         }
         val currency = (mapped(mapping.currency) ?: mapping.defaultCurrency).uppercase()
-        if (!currency.matches(Regex("[A-Z]{3}"))) {
+        if (!currency.matches(CURRENCY_CODE_REGEX)) {
             issues += ImportIssue(ImportErrorCode.INVALID_CURRENCY, "Currency must be a three-letter uppercase code", rowNumber, mapping.currency)
         }
         val rawAmount = mapped(mapping.amount, required = true)
@@ -492,10 +544,13 @@ class TransactionImporter(
             "salary", "income", "freelance-income", "other-income", "payroll", "interest", "dividend", "bonus",
             "工资", "薪资", "收入", "奖金", "兼职", "利息", "报销",
         )
+        val CURRENCY_CODE_REGEX = Regex("[A-Z]{3}")
+        val DATE_TIME_REGEX = Regex("^(\\d{4})[-/](\\d{2})[-/](\\d{2})(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?$")
+        val FORMULA_PREFIX_CHARS = setOf('=', '+', '-', '@', '\t', '\r')
     }
 
     private fun isSupportedDate(value: String): Boolean = try {
-        val dateTimeMatch = Regex("^(\\d{4})[-/](\\d{2})[-/](\\d{2})(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?$").matchEntire(value)
+        val dateTimeMatch = DATE_TIME_REGEX.matchEntire(value)
         if (dateTimeMatch != null) {
             LocalDate(
                 dateTimeMatch.groupValues[1].toInt(),
@@ -511,5 +566,5 @@ class TransactionImporter(
     }
 
     private fun isFormula(value: String): Boolean =
-        value.dropWhile { it == ' ' }.firstOrNull() in setOf('=', '+', '-', '@', '\t', '\r')
+        value.dropWhile { it == ' ' }.firstOrNull() in FORMULA_PREFIX_CHARS
 }

@@ -3,6 +3,7 @@ package com.hengji.domain
 import kotlinx.datetime.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class CostCalculatorTest {
@@ -79,5 +80,23 @@ class CostCalculatorTest {
         assertEquals(10_000, metrics.totalOwnershipCost.minorUnits)
         assertEquals(0, metrics.useQuantity)
         assertNull(metrics.netCostPerUse)
+    }
+
+    @Test
+    fun `future maintenance cost currency mismatch is rejected unconditionally`() {
+        assertFailsWith<IllegalArgumentException> {
+            AssetCostCalculator.calculate(
+                asset = asset,
+                maintenanceCosts = listOf(
+                    MaintenanceCost(
+                        MaintenanceCostId("future-usd"),
+                        asset.id,
+                        Money(500, CurrencyCode.USD),
+                        LocalDate(2027, 1, 1),
+                    ),
+                ),
+                asOf = LocalDate(2026, 2, 1),
+            )
+        }
     }
 }

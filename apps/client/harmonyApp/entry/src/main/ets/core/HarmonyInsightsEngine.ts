@@ -126,8 +126,32 @@ export class HarmonyInsightsEngine {
       );
     }
 
-    const periodTx = cnyTx.filter((tx: TransactionRecord): boolean => tx.bookedOn.startsWith(anchorMonthKey));
-    const prevTx = cnyTx.filter((tx: TransactionRecord): boolean => tx.bookedOn.startsWith(prevMonthKey));
+    const periodTx: TransactionRecord[] = [];
+    const prevTx: TransactionRecord[] = [];
+    const sixMonthBuckets = new Map<string, { spend: number; income: number }>();
+    const sixMonthOrder: string[] = [];
+    for (let offset = -5; offset <= 0; offset++) {
+      const mKey = HarmonyInsightsEngine.shiftMonthKey(anchorMonthKey, offset);
+      sixMonthOrder.push(mKey);
+      sixMonthBuckets.set(mKey, { spend: 0, income: 0 });
+    }
+    for (let i = 0; i < cnyTx.length; i++) {
+      const tx = cnyTx[i];
+      const monthKey = tx.bookedOn.substring(0, 7);
+      if (monthKey === anchorMonthKey) {
+        periodTx.push(tx);
+      } else if (monthKey === prevMonthKey) {
+        prevTx.push(tx);
+      }
+      const bucket = sixMonthBuckets.get(monthKey);
+      if (bucket !== undefined) {
+        if (tx.kind === 'INCOME') {
+          bucket.income = ExactMath.add(bucket.income, tx.amount.minorUnits);
+        } else {
+          bucket.spend = ExactMath.add(bucket.spend, spendingContributionMinor(tx));
+        }
+      }
+    }
     const totals = HarmonyInsightsEngine.sumFlows(periodTx);
     const prevTotals = HarmonyInsightsEngine.sumFlows(prevTx);
 
@@ -139,15 +163,14 @@ export class HarmonyInsightsEngine {
 
     const categoryBreakdown = HarmonyInsightsEngine.computeCategoryBreakdown(periodTx);
     const sixMonthTrend: HarmonyMonthlyPoint[] = [];
-    for (let offset = -5; offset <= 0; offset++) {
-      const mKey = HarmonyInsightsEngine.shiftMonthKey(anchorMonthKey, offset);
-      const mRows = cnyTx.filter((tx: TransactionRecord): boolean => tx.bookedOn.startsWith(mKey));
-      const mFlow = HarmonyInsightsEngine.sumFlows(mRows);
+    for (let i = 0; i < sixMonthOrder.length; i++) {
+      const mKey = sixMonthOrder[i];
+      const bucket = sixMonthBuckets.get(mKey)!;
       sixMonthTrend.push({
         monthKey: mKey,
         label: `${Number(mKey.substring(5, 7))}月`,
-        spendMinor: mFlow.spend,
-        incomeMinor: mFlow.income,
+        spendMinor: Math.max(0, bucket.spend),
+        incomeMinor: bucket.income,
       });
     }
 
@@ -199,20 +222,22 @@ export class HarmonyInsightsEngine {
     }
 
     if (topMerchants.length > 0 && totals.spend > 0) {
-      const topM = topMerchants[0];
-      const mShareBp = ExactMath.multiplyDivideRounded(topM.netSpendMinor, 10000, totals.spend, 'HALF_AWAY_FROM_ZERO');
-      if (mShareBp >= 3000 || (topM.count >= 8 && mShareBp >= 400)) {
-        insights.push({
-          deduplicationKey: `merchant:${topM.merchantName.toLowerCase()}:concentration`,
-          type: 'MERCHANT_CONCENTRATION',
-          title: `支出集中于 ${topM.merchantName}`,
-          summary: `该商户当期发生 ${topM.count} 笔支出，占比 ${Math.round(mShareBp / 100)}%。`,
-          evidenceText: `交易 ${topM.count} 笔 · 合计 ${formatMoney(topM.netSpendMinor)}`,
-          actionLabel: '筛选该商户明细',
-          impactMinor: ExactMath.multiplyDivideRounded(topM.netSpendMinor, 1000, 10000, 'HALF_AWAY_FROM_ZERO'),
-          confidencePercent: mShareBp >= 3000 ? 90 : 85,
-          rankScore: Math.max(mShareBp, topM.count * 350),
-        });
+      for (let i = 0; i < topMerchants.length; i++) {
+        const merchant = topMerchants[i];
+        const mShareBp = ExactMath.multiplyDivideRounded(merchant.netSpendMinor, 10000, totals.spend, 'HALF_AWAY_FROM_ZERO');
+        if (mShareBp >= 3000 || (merchant.count >= 8 && mShareBp >= 400)) {
+          insights.push({
+            deduplicationKey: `merchant:${merchant.merchantName.toLowerCase()}:concentration`,
+            type: 'MERCHANT_CONCENTRATION',
+            title: `支出集中于 ${merchant.merchantName}`,
+            summary: `该商户当期发生 ${merchant.count} 笔支出，占比 ${Math.round(mShareBp / 100)}%。`,
+            evidenceText: `交易 ${merchant.count} 笔 · 合计 ${formatMoney(merchant.netSpendMinor)}`,
+            actionLabel: '筛选该商户明细',
+            impactMinor: ExactMath.multiplyDivideRounded(merchant.netSpendMinor, 1000, 10000, 'HALF_AWAY_FROM_ZERO'),
+            confidencePercent: mShareBp >= 3000 ? 90 : 85,
+            rankScore: Math.max(mShareBp, merchant.count * 350),
+          });
+        }
       }
     }
 
@@ -234,10 +259,10 @@ export class HarmonyInsightsEngine {
       }
     }
 
-    for (let i = 0; i < subscriptions.length && i < 2; i++) {
+    for (let i = 0; i < subscriptions.length && i < 4; i++) {
       const sub = subscriptions[i];
       insights.push({
-        deduplicationKey: `subscription:${sub.merchantName.toLowerCase()}:${sub.cadenceLabel}`,
+        deduplicationKey: `subscription:${sub.merchantName.toLowerCase()}:${sub.cadenceLabel}:${sub.typicalAmountMinor}`,
         type: 'POSSIBLE_SUBSCRIPTION',
         title: `疑似${sub.cadenceLabel}固定扣款：${sub.merchantName}`,
         summary: `已识别 ${sub.paymentCount} 次接近金额扣款，折合每月约 ${formatMoney(sub.monthlyEquivalentMinor)}。`,
@@ -335,25 +360,33 @@ export class HarmonyInsightsEngine {
   }
 
   private static computeTopMerchants(rows: TransactionRecord[]): { merchantName: string; netSpendMinor: number; count: number }[] {
-    const map = new Map<string, { name: string; spend: number; count: number }>();
+    const map = new Map<string, { name: string; latestDate: string; spend: number; count: number }>();
     for (let i = 0; i < rows.length; i++) {
       const tx = rows[i];
       if (tx.kind === 'INCOME' || tx.merchant === null) {
         continue;
       }
       const key = tx.merchant.normalizedName;
-      const cur = map.get(key) ?? { name: tx.merchant.displayName, spend: 0, count: 0 };
-      cur.spend = ExactMath.add(cur.spend, spendingContributionMinor(tx));
-      cur.count += 1;
-      map.set(key, cur);
+      const cur = map.get(key);
+      const delta = spendingContributionMinor(tx);
+      if (cur === undefined) {
+        map.set(key, { name: tx.merchant.displayName, latestDate: tx.bookedOn, spend: delta, count: 1 });
+      } else {
+        cur.spend = ExactMath.add(cur.spend, delta);
+        cur.count += 1;
+        if (tx.bookedOn > cur.latestDate) {
+          cur.latestDate = tx.bookedOn;
+          cur.name = tx.merchant.displayName;
+        }
+      }
     }
     const out: { merchantName: string; netSpendMinor: number; count: number }[] = [];
-    map.forEach((entry: { name: string; spend: number; count: number }): void => {
+    map.forEach((entry: { name: string; latestDate: string; spend: number; count: number }): void => {
       if (entry.spend > 0) {
         out.push({ merchantName: entry.name, netSpendMinor: entry.spend, count: entry.count });
       }
     });
-    out.sort((a, b): number => b.netSpendMinor - a.netSpendMinor);
+    out.sort((a, b): number => b.netSpendMinor - a.netSpendMinor || a.merchantName.localeCompare(b.merchantName));
     return out;
   }
 
@@ -363,12 +396,14 @@ export class HarmonyInsightsEngine {
     for (let i = 0; i < cnyTx.length; i++) {
       const tx = cnyTx[i];
       if (tx.kind === 'REFUND' && tx.originalTransactionId !== null) {
-        refundTotals.set(tx.originalTransactionId, (refundTotals.get(tx.originalTransactionId) ?? 0) + tx.amount.minorUnits);
+        const key = `${tx.originalTransactionId}|${tx.amount.currency}`;
+        refundTotals.set(key, (refundTotals.get(key) ?? 0) + tx.amount.minorUnits);
       }
     }
     for (let i = 0; i < cnyTx.length; i++) {
       const tx = cnyTx[i];
-      if (tx.kind === 'EXPENSE' && (refundTotals.get(tx.id) ?? 0) >= tx.amount.minorUnits) {
+      const refundTotal = refundTotals.get(`${tx.id}|${tx.amount.currency}`) ?? 0;
+      if (tx.kind === 'EXPENSE' && refundTotal > 0 && refundTotal >= tx.amount.minorUnits) {
         refundedOriginals.add(tx.id);
       }
     }
@@ -386,67 +421,95 @@ export class HarmonyInsightsEngine {
       if (rows.length < 3) {
         return;
       }
-      rows.sort((a: TransactionRecord, b: TransactionRecord): number => a.bookedOn.localeCompare(b.bookedOn));
-      const amounts = rows.map((r: TransactionRecord): number => r.amount.minorUnits).sort((a: number, b: number): number => a - b);
-      const typical = amounts[Math.floor(amounts.length / 2)];
-      if (typical <= 0) {
-        return;
-      }
-      const stable = rows.filter(
-        (r: TransactionRecord): boolean => Math.abs(r.amount.minorUnits - typical) * 10000 <= typical * 750
-      );
-      if (stable.length < 3) {
-        return;
-      }
-      const intervals: number[] = [];
-      for (let i = 1; i < stable.length; i++) {
-        const days = Math.round(
-          (Date.parse(`${stable[i].bookedOn}T00:00:00Z`) - Date.parse(`${stable[i - 1].bookedOn}T00:00:00Z`)) / 86400000
-        );
-        if (days > 0) {
-          intervals.push(days);
+      const byAmount = rows.slice().sort((a: TransactionRecord, b: TransactionRecord): number => a.amount.minorUnits - b.amount.minorUnits);
+      const clusters: TransactionRecord[][] = [];
+      for (let i = 0; i < byAmount.length; i++) {
+        const row = byAmount[i];
+        const current = clusters.length > 0 ? clusters[clusters.length - 1] : null;
+        if (current === null) {
+          clusters.push([row]);
+          continue;
+        }
+        const n = current.length;
+        const anchor = n % 2 === 1
+          ? current[Math.floor(n / 2)].amount.minorUnits
+          : Math.floor((current[n / 2 - 1].amount.minorUnits + current[n / 2].amount.minorUnits) / 2);
+        const minInCluster = current[0].amount.minorUnits;
+        const withinAnchor = anchor > 0 && Math.abs(row.amount.minorUnits - anchor) * 10000 <= anchor * 750;
+        const withinSpread = minInCluster > 0 && Math.abs(row.amount.minorUnits - minInCluster) * 10000 <= minInCluster * 1500;
+        if (withinAnchor && withinSpread) {
+          current.push(row);
+        } else {
+          clusters.push([row]);
         }
       }
-      if (intervals.length < 2) {
-        return;
+      for (let c = 0; c < clusters.length; c++) {
+        const cluster = clusters[c];
+        if (cluster.length < 3) {
+          continue;
+        }
+        cluster.sort((a: TransactionRecord, b: TransactionRecord): number => a.bookedOn.localeCompare(b.bookedOn));
+        const amounts = cluster.map((r: TransactionRecord): number => r.amount.minorUnits).sort((a: number, b: number): number => a - b);
+        const typical = amounts[Math.floor(amounts.length / 2)];
+        if (typical <= 0) {
+          continue;
+        }
+        const stable = cluster.filter(
+          (r: TransactionRecord): boolean => Math.abs(r.amount.minorUnits - typical) * 10000 <= typical * 750
+        );
+        if (stable.length < 3) {
+          continue;
+        }
+        const intervals: number[] = [];
+        for (let i = 1; i < stable.length; i++) {
+          const days = Math.round(
+            (Date.parse(`${stable[i].bookedOn}T00:00:00Z`) - Date.parse(`${stable[i - 1].bookedOn}T00:00:00Z`)) / 86400000
+          );
+          if (days > 0) {
+            intervals.push(days);
+          }
+        }
+        if (intervals.length < 2) {
+          continue;
+        }
+        const sortedIntervals = intervals.slice().sort((a: number, b: number): number => a - b);
+        const medianDays = sortedIntervals[Math.floor(sortedIntervals.length / 2)];
+        let cadenceLabel: '每周' | '每月' | '每季' | '每年' | null = null;
+        let monthly = typical;
+        let annual = typical;
+        if (medianDays >= 5 && medianDays <= 9) {
+          cadenceLabel = '每周';
+          monthly = ExactMath.multiplyDivideRounded(typical, 52, 12);
+          annual = ExactMath.multiply(typical, 52);
+        } else if (medianDays >= 25 && medianDays <= 35) {
+          cadenceLabel = '每月';
+          monthly = typical;
+          annual = ExactMath.multiply(typical, 12);
+        } else if (medianDays >= 80 && medianDays <= 100) {
+          cadenceLabel = '每季';
+          monthly = ExactMath.multiplyDivideRounded(typical, 1, 3);
+          annual = ExactMath.multiply(typical, 4);
+        } else if (medianDays >= 350 && medianDays <= 380) {
+          cadenceLabel = '每年';
+          monthly = ExactMath.multiplyDivideRounded(typical, 1, 12);
+          annual = typical;
+        }
+        if (cadenceLabel === null) {
+          continue;
+        }
+        const nextMs = Date.parse(`${stable[stable.length - 1].bookedOn}T00:00:00Z`) + medianDays * 86400000;
+        const nd = new Date(nextMs);
+        const nextExpectedOn = `${nd.getUTCFullYear().toString().padStart(4, '0')}-${(nd.getUTCMonth() + 1).toString().padStart(2, '0')}-${nd.getUTCDate().toString().padStart(2, '0')}`;
+        result.push({
+          merchantName: stable[0].merchant!.displayName,
+          cadenceLabel,
+          typicalAmountMinor: typical,
+          monthlyEquivalentMinor: monthly,
+          annualEquivalentMinor: annual,
+          paymentCount: stable.length,
+          nextExpectedOn,
+        });
       }
-      const sortedIntervals = intervals.slice().sort((a: number, b: number): number => a - b);
-      const medianDays = sortedIntervals[Math.floor(sortedIntervals.length / 2)];
-      let cadenceLabel: '每周' | '每月' | '每季' | '每年' | null = null;
-      let monthly = typical;
-      let annual = typical;
-      if (medianDays >= 5 && medianDays <= 9) {
-        cadenceLabel = '每周';
-        monthly = ExactMath.multiplyDivideRounded(typical, 52, 12);
-        annual = ExactMath.multiply(typical, 52);
-      } else if (medianDays >= 25 && medianDays <= 35) {
-        cadenceLabel = '每月';
-        monthly = typical;
-        annual = ExactMath.multiply(typical, 12);
-      } else if (medianDays >= 80 && medianDays <= 100) {
-        cadenceLabel = '每季';
-        monthly = ExactMath.multiplyDivideRounded(typical, 1, 3);
-        annual = ExactMath.multiply(typical, 4);
-      } else if (medianDays >= 350 && medianDays <= 380) {
-        cadenceLabel = '每年';
-        monthly = ExactMath.multiplyDivideRounded(typical, 1, 12);
-        annual = typical;
-      }
-      if (cadenceLabel === null) {
-        return;
-      }
-      const nextMs = Date.parse(`${stable[stable.length - 1].bookedOn}T00:00:00Z`) + medianDays * 86400000;
-      const nd = new Date(nextMs);
-      const nextExpectedOn = `${nd.getUTCFullYear().toString().padStart(4, '0')}-${(nd.getUTCMonth() + 1).toString().padStart(2, '0')}-${nd.getUTCDate().toString().padStart(2, '0')}`;
-      result.push({
-        merchantName: stable[0].merchant!.displayName,
-        cadenceLabel,
-        typicalAmountMinor: typical,
-        monthlyEquivalentMinor: monthly,
-        annualEquivalentMinor: annual,
-        paymentCount: stable.length,
-        nextExpectedOn,
-      });
     });
     result.sort((a: HarmonySubscriptionItem, b: HarmonySubscriptionItem): number => b.monthlyEquivalentMinor - a.monthlyEquivalentMinor);
     return result;
@@ -459,6 +522,28 @@ export class HarmonyInsightsEngine {
     marketQuotes: MarketQuoteRecord[],
     asOfIso: string
   ): HarmonyAssetMetrics[] {
+    const maintenanceTotalByAsset = new Map<string, number>();
+    for (let m = 0; m < maintenanceCosts.length; m++) {
+      const cost = maintenanceCosts[m];
+      maintenanceTotalByAsset.set(
+        cost.assetId,
+        ExactMath.add(maintenanceTotalByAsset.get(cost.assetId) ?? 0, cost.amount.minorUnits)
+      );
+    }
+    const usageCountByAsset = new Map<string, number>();
+    for (let u = 0; u < usageEvents.length; u++) {
+      const event = usageEvents[u];
+      usageCountByAsset.set(event.assetId, (usageCountByAsset.get(event.assetId) ?? 0) + event.units);
+    }
+    const quotesByAsset = new Map<string, MarketQuoteRecord[]>();
+    for (let q = 0; q < marketQuotes.length; q++) {
+      const quote = marketQuotes[q];
+      if (quote.collectedOn <= asOfIso) {
+        const list = quotesByAsset.get(quote.assetId) ?? [];
+        list.push(quote);
+        quotesByAsset.set(quote.assetId, list);
+      }
+    }
     const out: HarmonyAssetMetrics[] = [];
     for (let i = 0; i < assets.length; i++) {
       const asset = assets[i];
@@ -466,20 +551,10 @@ export class HarmonyInsightsEngine {
         1,
         Math.floor((Date.parse(`${asOfIso}T00:00:00Z`) - Date.parse(`${asset.purchasedOn}T00:00:00Z`)) / 86400000) + 1
       );
-      let maintenanceTotal = 0;
-      for (let m = 0; m < maintenanceCosts.length; m++) {
-        if (maintenanceCosts[m].assetId === asset.id) {
-          maintenanceTotal = ExactMath.add(maintenanceTotal, maintenanceCosts[m].amount.minorUnits);
-        }
-      }
-      let usageCount = 0;
-      for (let u = 0; u < usageEvents.length; u++) {
-        if (usageEvents[u].assetId === asset.id) {
-          usageCount += usageEvents[u].units;
-        }
-      }
+      const maintenanceTotal = maintenanceTotalByAsset.get(asset.id) ?? 0;
+      const usageCount = usageCountByAsset.get(asset.id) ?? 0;
       const totalCostMinor = ExactMath.add(asset.purchasePrice.minorUnits, maintenanceTotal);
-      const assetQuotes = marketQuotes.filter((q: MarketQuoteRecord): boolean => q.assetId === asset.id && q.collectedOn <= asOfIso);
+      const assetQuotes = quotesByAsset.get(asset.id) ?? [];
       const hasDemo = assetQuotes.some((q: MarketQuoteRecord): boolean => q.provenance === 'DEMO');
       const nonDemoQuotes = assetQuotes.filter((q: MarketQuoteRecord): boolean => q.provenance !== 'DEMO');
       const allSorted = assetQuotes.map(quoteLandedMinor).sort((a: number, b: number): number => a - b);

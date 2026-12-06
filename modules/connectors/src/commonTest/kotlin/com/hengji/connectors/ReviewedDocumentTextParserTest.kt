@@ -211,4 +211,26 @@ class ReviewedDocumentTextParserTest {
             result.candidates.map { it.direction },
         )
     }
+
+    @Test
+    fun `decimal amounts are not misparsed as month-day dates and adjacent refund does not bleed`() {
+        val result = assertIs<ReviewedDocumentBatchParseResult.Batch>(
+            ReviewedDocumentBatchParser().parse(
+                text = """
+                    8月3日
+                    奶茶退款已退
+                    ¥10.12
+                    星巴克咖啡
+                    -¥28.00
+                """.trimIndent(),
+                sourceKind = LocalDocumentKind.IMAGE,
+                asOf = LocalDate(2026, 8, 5),
+                allowDefaultDate = false,
+            ),
+        ).value
+
+        assertEquals(2, result.candidates.size)
+        assertEquals(listOf("refund", "expense"), result.candidates.map { it.direction })
+        assertTrue(result.candidates.all { it.bookedOn == LocalDate(2026, 8, 3) })
+    }
 }

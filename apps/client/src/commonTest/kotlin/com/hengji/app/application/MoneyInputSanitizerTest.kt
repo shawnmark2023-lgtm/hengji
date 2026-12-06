@@ -16,5 +16,6 @@ class MoneyInputSanitizerTest {
         assertEquals("500", MoneyInputSanitizer.sanitize("$ 00500"))
         assertEquals("12.34", MoneyInputSanitizer.sanitize("12.3.45"))
         assertEquals("", MoneyInputSanitizer.sanitize("abc¥,"))
+        assertEquals("1500", MoneyInputSanitizer.sanitize("¥ 1,500.75", maxDecimals = 0))
     }
 }

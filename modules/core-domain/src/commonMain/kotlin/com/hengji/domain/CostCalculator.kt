@@ -36,10 +36,10 @@ object AssetCostCalculator {
         var totalCost = asset.purchasePrice
         maintenanceCosts.forEach { cost ->
             require(cost.assetId == asset.id) { "Maintenance cost belongs to another asset" }
+            require(cost.amount.currency == asset.purchasePrice.currency) {
+                "Maintenance cost must use purchase currency"
+            }
             if (cost.occurredOn <= asOf) {
-                require(cost.amount.currency == asset.purchasePrice.currency) {
-                    "Maintenance cost must use purchase currency"
-                }
                 totalCost += cost.amount
             }
         }

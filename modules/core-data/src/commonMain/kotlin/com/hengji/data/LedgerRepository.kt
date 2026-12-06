@@ -74,6 +74,9 @@ data class InsightPreferenceRecord(
     }
 }
 
+internal val EVIDENCE_CODE_REGEX = Regex("[a-z0-9._-]{1,80}")
+internal val IMPORT_BATCH_ID_REGEX = Regex("[A-Za-z0-9_-]{8,80}")
+
 /**
  * A bounded, local-only memory of model analyses. The protected ledger owns this record; it is
  * never treated as a financial fact and can be cleared independently of transaction history.
@@ -94,7 +97,7 @@ data class PersonalAnalysisRecord(
         require(summary.length in 1..500)
         require(actionLabel.length in 1..80)
         require(evidenceCodes.size in 1..8)
-        require(evidenceCodes.all { it.matches(Regex("[a-z0-9._-]{1,80}")) })
+        require(evidenceCodes.all { EVIDENCE_CODE_REGEX.matches(it) })
     }
 }
 
@@ -124,7 +127,7 @@ data class ImportBatchRecord(
     val items: List<ImportBatchItemRecord> = emptyList(),
 ) {
     init {
-        require(batchId.matches(Regex("[A-Za-z0-9_-]{8,80}"))) { "Invalid import batch id" }
+        require(IMPORT_BATCH_ID_REGEX.matches(batchId)) { "Invalid import batch id" }
         require(sourceConnectorId.isNotBlank() && sourceDigest.isNotBlank())
         require(createdAtEpochMillis >= 0 && committedAtEpochMillis >= createdAtEpochMillis)
         require(rolledBackAtEpochMillis == null || rolledBackAtEpochMillis >= committedAtEpochMillis)
@@ -143,7 +146,7 @@ data class CommitImportBatchRequest(
     val transactions: List<Transaction>,
 ) {
     init {
-        require(batchId.matches(Regex("[A-Za-z0-9_-]{8,80}"))) { "Invalid import batch id" }
+        require(IMPORT_BATCH_ID_REGEX.matches(batchId)) { "Invalid import batch id" }
         require(sourceConnectorId.isNotBlank() && sourceDigest.isNotBlank())
         require(createdAtEpochMillis >= 0 && committedAtEpochMillis >= createdAtEpochMillis)
         require(transactions.isNotEmpty())

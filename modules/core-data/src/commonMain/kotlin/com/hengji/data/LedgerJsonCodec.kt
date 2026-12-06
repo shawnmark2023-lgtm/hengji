@@ -21,6 +21,7 @@ import com.hengji.domain.TransactionSource
 import com.hengji.domain.UsageEvent
 import com.hengji.domain.UsageEventId
 import kotlinx.datetime.LocalDate
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,6 +34,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 const val LEDGER_EXPORT_SCHEMA_VERSION: Int = 6
+private const val MAX_LEDGER_JSON_BYTES: Int = 25 * 1024 * 1024
 
 object LedgerJsonCodec {
     private val json = Json {
@@ -42,21 +44,66 @@ object LedgerJsonCodec {
         ignoreUnknownKeys = true
     }
 
+    private val compactJson = Json {
+        prettyPrint = false
+        encodeDefaults = true
+        explicitNulls = true
+        ignoreUnknownKeys = true
+    }
+
     fun export(snapshot: LedgerSnapshot): String = json.encodeToString(LedgerExportDto.from(snapshot))
 
+    internal fun exportCompact(snapshot: LedgerSnapshot): String =
+        compactJson.encodeToString(LedgerExportDto.from(snapshot))
+
     fun restore(payload: String): LedgerSnapshot {
-        require(payload.encodeToByteArray().size <= 25 * 1024 * 1024) { "Ledger restore exceeds 25 MiB" }
-        val parsed = json.parseToJsonElement(payload)
-        val migrated = migrateToCurrent(parsed)
-        return json.decodeFromJsonElement<LedgerExportDto>(migrated)
-            .toDomain()
-            .also(::validateLedgerSnapshot)
+        require(fitsUtf8ByteLimit(payload, MAX_LEDGER_JSON_BYTES)) {
+            "Ledger restore exceeds 25 MiB"
+        }
+        val dto = tryDecodeCurrentSchemaFastPath(payload) ?: run {
+            val parsed = compactJson.parseToJsonElement(payload)
+            val migrated = migrateToCurrent(parsed)
+            compactJson.decodeFromJsonElement<LedgerExportDto>(migrated)
+        }
+        return dto.toDomain().also(::validateLedgerSnapshot)
+    }
+
+    private fun tryDecodeCurrentSchemaFastPath(payload: String): LedgerExportDto? {
+        if (!startsWithCurrentSchemaVersion(payload)) return null
+        return try {
+            compactJson.decodeFromString<LedgerExportDto>(payload)
+        } catch (_: SerializationException) {
+            null
+        }
+    }
+
+    private fun startsWithCurrentSchemaVersion(payload: String): Boolean {
+        var i = 0
+        val len = payload.length
+        while (i < len && (payload[i].isWhitespace() || payload[i] == '\uFEFF')) i += 1
+        if (i >= len || payload[i] != '{') return false
+        i += 1
+        while (i < len && payload[i].isWhitespace()) i += 1
+        val key = "\"schemaVersion\""
+        if (!payload.startsWith(key, startIndex = i)) return false
+        i += key.length
+        while (i < len && payload[i].isWhitespace()) i += 1
+        if (i >= len || payload[i] != ':') return false
+        i += 1
+        while (i < len && payload[i].isWhitespace()) i += 1
+        val versionStr = LEDGER_EXPORT_SCHEMA_VERSION.toString()
+        if (!payload.startsWith(versionStr, startIndex = i)) return false
+        i += versionStr.length
+        while (i < len && payload[i].isWhitespace()) i += 1
+        return i < len && (payload[i] == ',' || payload[i] == '}')
     }
 
     internal fun migrateToCurrent(element: JsonElement): JsonObject {
         val root = element as? JsonObject ?: throw IllegalArgumentException("Ledger export root must be an object")
         val version = root["schemaVersion"]?.jsonPrimitive?.intOrNull ?: 0
-        require(version <= LEDGER_EXPORT_SCHEMA_VERSION) { "Ledger export schema $version is newer than supported" }
+        require(version in 0..LEDGER_EXPORT_SCHEMA_VERSION) {
+            "Unsupported ledger export schema $version"
+        }
         var migrated = root
         var migratedVersion = version
         while (migratedVersion < LEDGER_EXPORT_SCHEMA_VERSION) {

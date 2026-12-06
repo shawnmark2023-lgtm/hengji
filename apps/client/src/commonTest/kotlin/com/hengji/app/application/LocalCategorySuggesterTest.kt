@@ -16,6 +16,9 @@ class LocalCategorySuggesterTest {
         )
 
         assertEquals("餐饮", LocalCategorySuggester.suggest("社区便利店", history))
+        val index = LocalCategorySuggester.buildIndex(history)
+        assertEquals("餐饮", index.suggest("社区便利店"))
+        assertEquals("餐饮", index.suggest("便利店"))
     }
 
     @Test

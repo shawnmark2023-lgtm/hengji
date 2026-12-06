@@ -210,9 +210,11 @@ export function defaultInsightPreferences(): InsightPreferenceRecord {
   };
 }
 
+export const HARMONY_LEDGER_SCHEMA_VERSION = 6;
+
 export function createEmptySnapshot(): LedgerSnapshot {
   return {
-    schemaVersion: 1,
+    schemaVersion: HARMONY_LEDGER_SCHEMA_VERSION,
     revision: 0,
     transactions: [],
     assets: [],
@@ -290,7 +292,7 @@ export class HarmonyLedgerJsonCodec {
       ? parsed.insightPreferences
       : defaultInsightPreferences();
     const snapshot: LedgerSnapshot = {
-      schemaVersion: typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1,
+      schemaVersion: typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : HARMONY_LEDGER_SCHEMA_VERSION,
       revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
       transactions: parsed.transactions,
       assets: parsed.assets,
@@ -345,10 +347,13 @@ export class HarmonyLedgerCsvExporter {
   }
 
   private static neutralizeCell(value: string): string {
-    const trimmedLeft = value.replace(/^\s+/, '');
+    if (value.length > 0 && (value.charAt(0) === '\t' || value.charAt(0) === '\r')) {
+      return `'${value}`;
+    }
+    const trimmedLeft = value.replace(/^[ ]+/, '');
     if (trimmedLeft.length > 0) {
       const first = trimmedLeft.charAt(0);
-      if (first === '=' || first === '+' || first === '-' || first === '@') {
+      if (first === '=' || first === '+' || first === '-' || first === '@' || first === '\t' || first === '\r') {
         return `'${value}`;
       }
     }
@@ -373,7 +378,7 @@ export function createDemoSnapshot(todayIso: string): LedgerSnapshot {
     return `${y}-${m}-${d}`;
   };
   return {
-    schemaVersion: 1,
+    schemaVersion: HARMONY_LEDGER_SCHEMA_VERSION,
     revision: 1,
     transactions: [
       {

@@ -581,6 +581,31 @@ class ProtectedLedgerRepositoryTest {
         val rolledBack = repository.rollbackImportBatch("batch_refund_pair_001", 60)
         assertEquals(setOf("paired-original", "paired-refund"), rolledBack.removedTransactionIds.toSet())
     }
+
+    @Test
+    fun rejectsMissingOriginalRefundAndMaintenanceCurrencyMismatch() = runProtectedTest {
+        val repository = ProtectedLedgerRepository.open(
+            MemoryProtectedLedgerStore(),
+            "ledger-primary",
+            TestProvisioningKeyProvider(),
+        ).repository
+        val seed = DemoLedger.snapshot()
+        repository.replaceWith(seed)
+        val danglingRefund = transaction("protected-dangling", "fp-protected-dangling").copy(
+            kind = TransactionKind.REFUND,
+            originalTransactionId = TransactionId("missing-original"),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            runProtectedTest { repository.upsertTransaction(danglingRefund) }
+        }
+        val badMaintenance = seed.maintenanceCosts.first().copy(
+            id = com.hengji.domain.MaintenanceCostId("pm-usd"),
+            amount = Money(500, CurrencyCode.USD),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            runProtectedTest { repository.addMaintenanceCost(badMaintenance) }
+        }
+    }
 }
 
 private class FailingReadyInitializationJournal(

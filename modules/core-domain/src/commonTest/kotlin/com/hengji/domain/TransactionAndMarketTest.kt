@@ -148,6 +148,33 @@ class TransactionAndMarketTest {
         assertEquals(LocalDate(2026, 3, 20), estimate.newestAcceptedQuoteOn)
     }
 
+    @Test
+    fun `currency minor unit scale and tombstone and quote landedPrice invariants`() {
+        assertEquals(0, CurrencyCode("JPY").minorUnitScale())
+        assertEquals(3, CurrencyCode("KWD").minorUnitScale())
+        assertEquals(4, CurrencyCode("CLF").minorUnitScale())
+        assertEquals(2, CurrencyCode.CNY.minorUnitScale())
+
+        assertFailsWith<IllegalArgumentException> {
+            transaction("bad-tombstone", TransactionKind.EXPENSE, 100).copy(deletedAtEpochMillis = -1L)
+        }
+
+        assertFailsWith<ArithmeticException> {
+            MarketQuote(
+                id = "overflow-quote",
+                assetId = AssetId("a1"),
+                providerId = QuoteProviderId("manual"),
+                provenance = QuoteProvenance.MANUAL,
+                specification = "overflow",
+                condition = ItemCondition.GOOD,
+                price = Money(Long.MAX_VALUE, CurrencyCode.CNY),
+                shipping = Money(1, CurrencyCode.CNY),
+                collectedOn = LocalDate(2026, 7, 1),
+                confidence = Confidence(8_000),
+            )
+        }
+    }
+
     private fun marketQuote(
         id: String,
         assetId: AssetId,

@@ -11,6 +11,7 @@ import kotlinx.datetime.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LedgerJsonCodecTest {
@@ -206,6 +207,17 @@ class LedgerJsonCodecTest {
         assertFailsWith<IllegalArgumentException> {
             LedgerJsonCodec.restore("""{"schemaVersion":999}""")
         }
+        assertFailsWith<IllegalArgumentException> {
+            LedgerJsonCodec.restore("""{"schemaVersion":-1}""")
+        }
+    }
+
+    @Test
+    fun compactExportFastPathMatchesPrettyExport() {
+        val snapshot = DemoLedger.snapshot()
+        val compact = LedgerJsonCodec.exportCompact(snapshot)
+        assertFalse(compact.contains('\n'))
+        assertEquals(snapshot, LedgerJsonCodec.restore(compact))
     }
 
     private fun importedTransaction(id: String, fingerprint: String) = Transaction(

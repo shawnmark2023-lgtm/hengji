@@ -10,6 +10,7 @@ import com.hengji.domain.MarketEstimate
 import com.hengji.domain.MarketQuote
 import com.hengji.domain.Money
 import com.hengji.domain.Transaction
+import com.hengji.domain.TransactionKind
 import com.hengji.domain.UsageEvent
 import kotlinx.datetime.LocalDate
 
@@ -57,14 +58,15 @@ class InsightEngine(
         require(snapshot.currentPeriod.days > 0 && snapshot.previousPeriod.days > 0) {
             "Insight periods cannot be empty"
         }
+        val index = buildLedgerIndex(snapshot)
         val insights = buildList {
-            addCategoryInsights(snapshot)
-            addTrendInsight(snapshot)
-            addBudgetInsights(snapshot)
-            addMerchantInsight(snapshot)
-            addLargeExpenseInsights(snapshot)
-            addDuplicateInsights(snapshot)
-            addSubscriptionInsights(snapshot)
+            addCategoryInsights(snapshot, index.currentPeriodSpending)
+            addTrendInsight(snapshot, index.currentPeriodSpending, index.previousPeriodSpending)
+            addBudgetInsights(snapshot, index.currentPeriodSpending, index.previousPeriodSpending)
+            addMerchantInsights(snapshot, index.currentPeriodSpending)
+            addLargeExpenseInsights(snapshot, index.currentPeriodExpenses)
+            addDuplicateInsights(index.activeUnrefundedMerchantExpenses, snapshot.currency)
+            addSubscriptionInsights(index.activeUnrefundedMerchantExpenses, snapshot.currency)
             addAll(
                 PriceTargetAnalyzer.analyze(
                     assets = snapshot.assets,
@@ -86,9 +88,64 @@ class InsightEngine(
         return InsightRanker.rank(insights, preferences, nowEpochMillis)
     }
 
-    private fun MutableList<Insight>.addCategoryInsights(snapshot: InsightSnapshot) {
-        val breakdown = SpendingMetrics.categoryBreakdown(
-            snapshot.transactions,
+    private class IndexedLedger(
+        val currentPeriodSpending: List<Transaction>,
+        val previousPeriodSpending: List<Transaction>,
+        val currentPeriodExpenses: List<Transaction>,
+        val activeUnrefundedMerchantExpenses: List<Transaction>,
+    )
+
+    private fun buildLedgerIndex(snapshot: InsightSnapshot): IndexedLedger {
+        val activeTransactions = ArrayList<Transaction>(snapshot.transactions.size)
+        val currentSpending = ArrayList<Transaction>()
+        val previousSpending = ArrayList<Transaction>()
+        val currentExpenses = ArrayList<Transaction>()
+        for (tx in snapshot.transactions) {
+            if (tx.isDeleted) continue
+            activeTransactions.add(tx)
+            if (tx.kind != TransactionKind.INCOME) {
+                val inCurrent = tx.bookedOn in snapshot.currentPeriod
+                val inPrevious = tx.bookedOn in snapshot.previousPeriod
+                if (inCurrent || inPrevious) {
+                    require(tx.amount.currency == snapshot.currency) {
+                        "Spending metrics cannot mix currencies; convert before analysis"
+                    }
+                    if (inCurrent) {
+                        currentSpending.add(tx)
+                        if (tx.kind == TransactionKind.EXPENSE) {
+                            currentExpenses.add(tx)
+                        }
+                    }
+                    if (inPrevious) {
+                        previousSpending.add(tx)
+                    }
+                }
+            }
+        }
+        val refundedIds = fullyRefundedExpenseIds(activeTransactions)
+        val unrefundedMerchantExpenses = ArrayList<Transaction>()
+        for (tx in activeTransactions) {
+            if (tx.kind == TransactionKind.EXPENSE && tx.merchant != null && tx.id !in refundedIds) {
+                require(tx.amount.currency == snapshot.currency) {
+                    "Detection cannot mix currencies"
+                }
+                unrefundedMerchantExpenses.add(tx)
+            }
+        }
+        return IndexedLedger(
+            currentPeriodSpending = currentSpending,
+            previousPeriodSpending = previousSpending,
+            currentPeriodExpenses = currentExpenses,
+            activeUnrefundedMerchantExpenses = unrefundedMerchantExpenses,
+        )
+    }
+
+    private fun MutableList<Insight>.addCategoryInsights(
+        snapshot: InsightSnapshot,
+        currentPeriodSpending: List<Transaction>,
+    ) {
+        val breakdown = SpendingMetrics.categoryBreakdownFromSpending(
+            currentPeriodSpending,
             snapshot.currentPeriod,
             snapshot.currency,
         )
@@ -119,7 +176,7 @@ class InsightEngine(
                         InsightEvidence("category.net_spend", EvidenceValue.Amount(category.netSpend)),
                     ),
                     estimatedImpact = impact,
-                    impact = RuleScore((category.shareBasisPoints ?: 0).toInt().coerceIn(0, 10_000)),
+                    impact = RuleScore((category.shareBasisPoints ?: 0).coerceIn(0L, 10_000L).toInt()),
                     confidence = RuleScore(9_500),
                     actionability = RuleScore(7_500),
                     action = InsightAction("transactions.filter_category", "Review category transactions", category.categoryId.value),
@@ -128,12 +185,17 @@ class InsightEngine(
         }
     }
 
-    private fun MutableList<Insight>.addTrendInsight(snapshot: InsightSnapshot) {
-        val trend = SpendingMetrics.comparePeriods(
-            snapshot.transactions,
-            snapshot.currentPeriod,
-            snapshot.previousPeriod,
-            snapshot.currency,
+    private fun MutableList<Insight>.addTrendInsight(
+        snapshot: InsightSnapshot,
+        currentPeriodSpending: List<Transaction>,
+        previousPeriodSpending: List<Transaction>,
+    ) {
+        val trend = SpendingMetrics.compareSpendingPeriods(
+            currentRows = currentPeriodSpending,
+            previousRows = previousPeriodSpending,
+            currentPeriod = snapshot.currentPeriod,
+            previousPeriod = snapshot.previousPeriod,
+            currency = snapshot.currency,
         )
         val change = trend.changeBasisPoints ?: return
         if (change < config.trendIncreaseBasisPoints || trend.delta.minorUnits <= 0) return
@@ -154,7 +216,7 @@ class InsightEngine(
                     InsightEvidence("spending.previous", EvidenceValue.Amount(trend.previousNetSpend)),
                 ),
                 estimatedImpact = trend.delta,
-                impact = RuleScore(change.toInt().coerceIn(0, 10_000)),
+                impact = RuleScore(change.coerceIn(0L, 10_000L).toInt()),
                 confidence = RuleScore(9_500),
                 actionability = RuleScore(6_500),
                 action = InsightAction("analytics.compare_periods", "Compare changed categories"),
@@ -162,10 +224,20 @@ class InsightEngine(
         )
     }
 
-    private fun MutableList<Insight>.addBudgetInsights(snapshot: InsightSnapshot) {
+    private fun MutableList<Insight>.addBudgetInsights(
+        snapshot: InsightSnapshot,
+        currentPeriodSpending: List<Transaction>,
+        previousPeriodSpending: List<Transaction>,
+    ) {
         snapshot.budgets.forEach { budget ->
             require(budget.amount.currency == snapshot.currency) { "Budgets must use snapshot currency" }
-            val burn = SpendingMetrics.budgetBurn(budget, snapshot.transactions, snapshot.asOf)
+            val burn = when (budget.period) {
+                snapshot.currentPeriod ->
+                    SpendingMetrics.budgetBurnFromPeriodSpending(budget, currentPeriodSpending, snapshot.asOf)
+                snapshot.previousPeriod ->
+                    SpendingMetrics.budgetBurnFromPeriodSpending(budget, previousPeriodSpending, snapshot.asOf)
+                else -> SpendingMetrics.budgetBurn(budget, snapshot.transactions, snapshot.asOf)
+            }
             val pace = burn.paceBasisPoints ?: return@forEach
             val projected = burn.projectedPeriodSpend ?: return@forEach
             if (pace < config.budgetPaceBasisPoints || projected <= budget.amount) return@forEach
@@ -188,7 +260,7 @@ class InsightEngine(
                         InsightEvidence("budget.limit", EvidenceValue.Amount(budget.amount)),
                     ),
                     estimatedImpact = overrun,
-                    impact = RuleScore((pace - 10_000).toInt().coerceIn(1_000, 10_000)),
+                    impact = RuleScore((pace - 10_000L).coerceIn(1_000L, 10_000L).toInt()),
                     confidence = RuleScore(if (burn.elapsedDays * 4 >= burn.totalDays) 9_000 else 7_000),
                     actionability = RuleScore(9_000),
                     action = InsightAction("budget.review", "Review remaining budget", budget.id),
@@ -197,50 +269,57 @@ class InsightEngine(
         }
     }
 
-    private fun MutableList<Insight>.addMerchantInsight(snapshot: InsightSnapshot) {
-        val merchant = SpendingMetrics.merchantConcentration(
-            snapshot.transactions,
-            snapshot.currentPeriod,
+    private fun MutableList<Insight>.addMerchantInsights(
+        snapshot: InsightSnapshot,
+        currentPeriodSpending: List<Transaction>,
+    ) {
+        val merchants = SpendingMetrics.merchantConcentrationFromSpending(
+            currentPeriodSpending,
             snapshot.currency,
-        ).firstOrNull { it.netSpend.minorUnits > 0 } ?: return
-        val share = merchant.shareBasisPoints ?: return
-        val highFrequency = merchant.transactionCount >= 8 && share >= 400L
-        if (share < config.merchantConcentrationBasisPoints && !highFrequency) return
-        val effectiveThreshold = if (share >= config.merchantConcentrationBasisPoints) {
-            config.merchantConcentrationBasisPoints
-        } else {
-            400L
-        }
-        add(
-            Insight(
-                id = "merchant-concentration:${merchant.merchant.normalizedName}:${snapshot.currentPeriod.startInclusive}",
-                deduplicationKey = "merchant:${merchant.merchant.normalizedName}:concentration",
-                type = InsightType.MERCHANT_CONCENTRATION,
-                title = "Spending is concentrated at ${merchant.merchant.displayName}",
-                summary = "One merchant accounts for a high share or repeat frequency of merchant-tagged net spending.",
-                evidence = listOf(
-                    InsightEvidence(
-                        "merchant.share",
-                        EvidenceValue.BasisPoints(share),
-                        EvidenceValue.BasisPoints(effectiveThreshold),
-                    ),
-                    InsightEvidence("merchant.net_spend", EvidenceValue.Amount(merchant.netSpend)),
-                    InsightEvidence("merchant.transactions", EvidenceValue.Count(merchant.transactionCount.toLong())),
-                ),
-                estimatedImpact = merchant.netSpend.multiplyAndDivide(config.optimizationTargetBasisPoints, 10_000),
-                impact = RuleScore(maxOf(share.toInt(), merchant.transactionCount * 350).coerceIn(1_500, 10_000)),
-                confidence = RuleScore(if (share >= config.merchantConcentrationBasisPoints) 9_000 else 8_500),
-                actionability = RuleScore(7_500),
-                action = InsightAction("transactions.filter_merchant", "Review merchant transactions", merchant.merchant.normalizedName),
-            ),
         )
+        for (merchant in merchants) {
+            if (merchant.netSpend.minorUnits <= 0) continue
+            val share = merchant.shareBasisPoints ?: continue
+            val highFrequency = merchant.transactionCount >= 8 && share >= 400L
+            if (share < config.merchantConcentrationBasisPoints && !highFrequency) continue
+            val effectiveThreshold = if (share >= config.merchantConcentrationBasisPoints) {
+                config.merchantConcentrationBasisPoints
+            } else {
+                400L
+            }
+            val frequencyScore = merchant.transactionCount.toLong() * 350L
+            add(
+                Insight(
+                    id = "merchant-concentration:${merchant.merchant.normalizedName}:${snapshot.currentPeriod.startInclusive}",
+                    deduplicationKey = "merchant:${merchant.merchant.normalizedName}:concentration",
+                    type = InsightType.MERCHANT_CONCENTRATION,
+                    title = "Spending is concentrated at ${merchant.merchant.displayName}",
+                    summary = "One merchant accounts for a high share or repeat frequency of merchant-tagged net spending.",
+                    evidence = listOf(
+                        InsightEvidence(
+                            "merchant.share",
+                            EvidenceValue.BasisPoints(share),
+                            EvidenceValue.BasisPoints(effectiveThreshold),
+                        ),
+                        InsightEvidence("merchant.net_spend", EvidenceValue.Amount(merchant.netSpend)),
+                        InsightEvidence("merchant.transactions", EvidenceValue.Count(merchant.transactionCount.toLong())),
+                    ),
+                    estimatedImpact = merchant.netSpend.multiplyAndDivide(config.optimizationTargetBasisPoints, 10_000),
+                    impact = RuleScore(maxOf(share, frequencyScore).coerceIn(1_500L, 10_000L).toInt()),
+                    confidence = RuleScore(if (share >= config.merchantConcentrationBasisPoints) 9_000 else 8_500),
+                    actionability = RuleScore(7_500),
+                    action = InsightAction("transactions.filter_merchant", "Review merchant transactions", merchant.merchant.normalizedName),
+                ),
+            )
+        }
     }
 
-    private fun MutableList<Insight>.addLargeExpenseInsights(snapshot: InsightSnapshot) {
-        SpendingMetrics.largeExpenses(
-            snapshot.transactions,
-            snapshot.currentPeriod,
-            snapshot.currency,
+    private fun MutableList<Insight>.addLargeExpenseInsights(
+        snapshot: InsightSnapshot,
+        currentPeriodExpenses: List<Transaction>,
+    ) {
+        SpendingMetrics.largeExpensesFromExpenses(
+            currentPeriodExpenses,
             config.largeExpenseMultipleBasisPoints,
         ).take(3).forEach { anomaly ->
             add(
@@ -261,7 +340,7 @@ class InsightEngine(
                         InsightEvidence("expense.median", EvidenceValue.Amount(anomaly.medianExpense)),
                     ),
                     estimatedImpact = null,
-                    impact = RuleScore(((anomaly.multipleBasisPoints ?: 10_000) / 3).toInt().coerceIn(2_000, 10_000)),
+                    impact = RuleScore(((anomaly.multipleBasisPoints ?: 10_000L) / 3L).coerceIn(2_000L, 10_000L).toInt()),
                     confidence = RuleScore(9_500),
                     actionability = RuleScore(5_500),
                     action = InsightAction("transaction.review", "Verify and categorize expense", anomaly.transaction.id.value),
@@ -270,8 +349,12 @@ class InsightEngine(
         }
     }
 
-    private fun MutableList<Insight>.addDuplicateInsights(snapshot: InsightSnapshot) {
-        DuplicateChargeDetector.detect(snapshot.transactions, snapshot.currency).forEach { candidate ->
+    private fun MutableList<Insight>.addDuplicateInsights(
+        activeExpenses: List<Transaction>,
+        currency: CurrencyCode,
+    ) {
+        require(activeExpenses.all { it.amount.currency == currency })
+        DuplicateChargeDetector.detectActive(activeExpenses).forEach { candidate ->
             add(
                 Insight(
                     id = "duplicate:${candidate.transactionIds.joinToString("+") { it.value }}",
@@ -298,13 +381,19 @@ class InsightEngine(
         }
     }
 
-    private fun MutableList<Insight>.addSubscriptionInsights(snapshot: InsightSnapshot) {
-        SubscriptionDetector.detect(snapshot.transactions, snapshot.currency).forEach { candidate ->
+    private fun MutableList<Insight>.addSubscriptionInsights(
+        activeExpenses: List<Transaction>,
+        currency: CurrencyCode,
+    ) {
+        require(activeExpenses.all { it.amount.currency == currency })
+        SubscriptionDetector.detectActive(activeExpenses).forEach { candidate ->
             val target = candidate.merchant.normalizedName
+            val cadenceKey = candidate.cadence.name.lowercase()
+            val tierAmount = candidate.typicalAmount.minorUnits
             add(
                 Insight(
-                    id = "subscription:$target",
-                    deduplicationKey = "merchant:$target:subscription",
+                    id = "subscription:$target:$cadenceKey:$tierAmount",
+                    deduplicationKey = "merchant:$target:subscription:$cadenceKey:$tierAmount",
                     type = InsightType.POSSIBLE_SUBSCRIPTION,
                     title = "Possible ${candidate.cadence.name.lowercase()} subscription",
                     summary = "Similar charges recur at a stable interval; confirm before treating them as a subscription.",

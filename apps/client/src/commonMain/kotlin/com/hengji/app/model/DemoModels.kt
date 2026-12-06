@@ -3,6 +3,7 @@ package com.hengji.app.model
 import com.hengji.app.application.SaleTargetProjection
 import com.hengji.app.application.SaleTargetStatus
 import com.hengji.domain.AssetStatus
+import com.hengji.domain.CurrencyCode
 import com.hengji.insights.InsightFeedback
 import com.hengji.insights.InsightLearningStage
 import com.hengji.insights.PersonalInsightGenerationResult
@@ -242,22 +243,61 @@ val sampleInsights: List<DemoInsight> = DomainDemoData.insights(
     nowEpochMillis = 0,
 )
 
+private val MONEY_INPUT_REGEX = Regex("^-?\\d+(?:\\.(\\d+))?$")
+
+private fun minorUnitScaleFor(currencyCode: String): Int =
+    if (currencyCode.length == 3 && currencyCode.all { it in 'A'..'Z' }) {
+        CurrencyCode(currencyCode).minorUnitScale()
+    } else {
+        2
+    }
+
+private fun powerOfTen(scale: Int): Long {
+    var factor = 1L
+    repeat(scale) { factor *= 10L }
+    return factor
+}
+
 fun formatMoney(
     minorUnits: Long,
     showSign: Boolean = false,
     currencyCode: String = "CNY",
 ): String {
+    val scale = minorUnitScaleFor(currencyCode)
+    val factor = powerOfTen(scale)
     val negative = minorUnits < 0
-    val absolute = if (negative) -minorUnits else minorUnits
-    val whole = (absolute / 100).toString()
+    val absWhole = if (negative) -(minorUnits / factor) else minorUnits / factor
+    val absFrac = kotlin.math.abs(minorUnits % factor)
+    val whole = absWhole.toString()
     val grouped = whole.reversed().chunked(3).joinToString(",").reversed()
-    val cents = (absolute % 100).toString().padStart(2, '0')
     val prefix = when {
         negative -> "−"
         showSign && minorUnits > 0 -> "+"
         else -> ""
     }
-    return "$prefix${currencyDisplayPrefix(currencyCode)}$grouped.$cents"
+    return if (scale == 0) {
+        "$prefix${currencyDisplayPrefix(currencyCode)}$grouped"
+    } else {
+        val frac = absFrac.toString().padStart(scale, '0')
+        "$prefix${currencyDisplayPrefix(currencyCode)}$grouped.$frac"
+    }
+}
+
+internal fun formatMinorUnitsInput(
+    minorUnits: Long,
+    currencyCode: String = "CNY",
+): String {
+    val scale = minorUnitScaleFor(currencyCode)
+    val factor = powerOfTen(scale)
+    val negative = minorUnits < 0
+    val absWhole = if (negative) -(minorUnits / factor) else minorUnits / factor
+    val absFrac = kotlin.math.abs(minorUnits % factor)
+    val sign = if (negative) "-" else ""
+    return if (scale == 0) {
+        "$sign$absWhole"
+    } else {
+        "$sign$absWhole.${absFrac.toString().padStart(scale, '0')}"
+    }
 }
 
 fun currencyDisplayPrefix(currencyCode: String): String = when (currencyCode) {
@@ -269,15 +309,23 @@ fun currencyDisplayPrefix(currencyCode: String): String = when (currencyCode) {
     else -> "$currencyCode "
 }
 
-fun parseMoneyToMinor(input: String): Long? {
+fun parseMoneyToMinor(input: String, currencyCode: String = "CNY"): Long? {
     val normalized = input.trim().replace(",", "").removePrefix("¥")
-    if (!Regex("^-?\\d+(\\.\\d{0,2})?$").matches(normalized)) return null
+    val match = MONEY_INPUT_REGEX.matchEntire(normalized) ?: return null
+    val scale = minorUnitScaleFor(currencyCode)
+    val fraction = match.groupValues[1]
+    if (fraction.length > scale) return null
+    val factor = powerOfTen(scale)
     val negative = normalized.startsWith('-')
     val unsigned = normalized.removePrefix("-")
     val parts = unsigned.split('.', limit = 2)
     val whole = parts[0].toLongOrNull() ?: return null
-    val cents = parts.getOrElse(1) { "" }.padEnd(2, '0').take(2).toLongOrNull() ?: 0L
-    if (whole > (Long.MAX_VALUE - cents) / 100) return null
-    val minor = whole * 100 + cents
+    val cents = if (scale == 0) {
+        0L
+    } else {
+        parts.getOrElse(1) { "" }.padEnd(scale, '0').toLongOrNull() ?: return null
+    }
+    if (whole > (Long.MAX_VALUE - cents) / factor) return null
+    val minor = whole * factor + cents
     return if (negative) -minor else minor
 }

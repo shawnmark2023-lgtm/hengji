@@ -63,6 +63,9 @@ data class Transaction(
             "Only refunds may reference an original transaction"
         }
         require(originalTransactionId != id) { "A refund cannot reference itself" }
+        require(deletedAtEpochMillis == null || deletedAtEpochMillis >= 0L) {
+            "Deletion timestamp cannot be negative"
+        }
     }
 
     val isDeleted: Boolean

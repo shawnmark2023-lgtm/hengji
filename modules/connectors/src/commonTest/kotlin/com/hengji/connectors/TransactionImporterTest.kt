@@ -108,4 +108,16 @@ class TransactionImporterTest {
         assertEquals(CandidateStatus.INVALID, preview.candidates[2].status)
         assertTrue(preview.candidates[2].issues.any { it.code == ImportErrorCode.INVALID_DIRECTION })
     }
+
+    @Test
+    fun rejectsMalformedCommaGroupingAndStripsBomWithoutChinesePreamble() {
+        val malformed = MinorUnitsParser.parse("1,23.45", "CNY", AmountEncoding.MAJOR_DECIMAL)
+        assertEquals(null, malformed)
+        assertEquals(null, MinorUnitsParser.parse("+-12.00", "CNY", AmountEncoding.MAJOR_DECIMAL))
+
+        val bomCsv = "\uFEFFdate,amount,merchant,category,id\n2026-07-01,12.34,Tea,餐饮,bom1"
+        val preview = TransactionImporter().previewCsv(bomCsv, mapping, "csv-local")
+        assertEquals(1, preview.readyCount)
+        assertEquals(1_234L, preview.candidates.single().transaction?.amountMinor)
+    }
 }

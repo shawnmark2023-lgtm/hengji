@@ -19,6 +19,8 @@ export interface OAuthFlowStart {
 
 export class OAuthStateStore {
   private readonly pending = new Map<string, PendingOAuthFlow>();
+  private lastNow = -Infinity;
+  private monotonicInsertionOrder = true;
 
   constructor(
     private readonly ttlMs = 5 * 60_000,
@@ -31,7 +33,12 @@ export class OAuthStateStore {
   }
 
   create(connectorId: SandboxConnectorId, redirectUri: string): OAuthFlowStart {
-    this.removeExpired();
+    const now = this.now();
+    this.removeExpired(now);
+    if (now < this.lastNow) {
+      this.monotonicInsertionOrder = false;
+    }
+    this.lastNow = now;
     while (this.pending.size >= this.maxPending) {
       const oldestKey = this.pending.keys().next().value;
       if (oldestKey === undefined) break;
@@ -41,7 +48,7 @@ export class OAuthStateStore {
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(64).toString("base64url");
     const stateHash = digest(state);
-    const expiresAtEpochMs = this.now() + this.ttlMs;
+    const expiresAtEpochMs = now + this.ttlMs;
     this.pending.set(stateHash.toString("hex"), {
       flowId,
       connectorId,
@@ -59,31 +66,44 @@ export class OAuthStateStore {
   }
 
   consume(connectorId: SandboxConnectorId, state: string, redirectUri: string): PendingOAuthFlow | undefined {
-    this.removeExpired();
+    const now = this.now();
     const incomingStateHash = digest(state);
     const stateKey = incomingStateHash.toString("hex");
     const entry = this.pending.get(stateKey);
+    if (entry === undefined) {
+      this.removeExpired(now);
+      return undefined;
+    }
+    if (entry.expiresAtEpochMs <= now) {
+      this.pending.delete(stateKey);
+      this.removeExpired(now);
+      return undefined;
+    }
     if (
-      entry === undefined
-      || entry.connectorId !== connectorId
+      entry.connectorId !== connectorId
       || entry.redirectUri !== redirectUri
       || !safeEqual(entry.stateHash, incomingStateHash)
     ) {
+      this.removeExpired(now);
       return undefined;
     }
     this.pending.delete(stateKey);
+    this.removeExpired(now);
     return entry;
   }
 
   get size(): number {
-    this.removeExpired();
+    this.removeExpired(this.now());
     return this.pending.size;
   }
 
-  private removeExpired(): void {
-    const now = this.now();
+  private removeExpired(now: number): void {
     for (const [key, value] of this.pending) {
-      if (value.expiresAtEpochMs <= now) this.pending.delete(key);
+      if (value.expiresAtEpochMs <= now) {
+        this.pending.delete(key);
+      } else if (this.monotonicInsertionOrder) {
+        break;
+      }
     }
   }
 }

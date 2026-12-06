@@ -48,6 +48,8 @@ data class MarketQuote(
     val confidence: Confidence,
     val isLive: Boolean = false,
 ) {
+    val landedPrice: Money
+
     init {
         require(id.isNotBlank()) { "Market quote id cannot be blank" }
         require(specification.isNotBlank()) { "Quote specification cannot be blank" }
@@ -62,10 +64,8 @@ data class MarketQuote(
             "Only approved official or licensed providers can mark a quote live"
         }
         require(!isLive || sourceUrl != null) { "A live quote must retain an auditable source URL" }
+        landedPrice = price + shipping
     }
-
-    val landedPrice: Money
-        get() = price + shipping
 
     val isLiveSource: Boolean
         get() = isLive
@@ -142,8 +142,9 @@ object MarketQuoteEstimator {
         if (accepted.isEmpty()) return null
 
         val values = accepted.map { it.landedPrice.minorUnits }
+        val medianValue = percentile(values, 50)
         val averageSourceConfidence = accepted.sumOf { it.confidence.basisPoints.toLong() } / accepted.size
-        val sampleConfidence = (accepted.size * 1_500).coerceAtMost(10_000)
+        val sampleConfidence = (accepted.size.coerceAtMost(7) * 1_500).coerceAtMost(10_000)
         val confidence = Confidence(minOf(averageSourceConfidence.toInt(), sampleConfidence))
         fun money(units: Long) = Money(units, currency)
 
@@ -153,9 +154,9 @@ object MarketQuoteEstimator {
             currency = currency,
             minimum = money(values.first()),
             firstQuartile = money(percentile(values, 25)),
-            statisticalMedian = money(percentile(values, 50)),
+            statisticalMedian = money(medianValue),
             median = if (accepted.size >= 3 && confidence.basisPoints >= 4_000) {
-                money(percentile(values, 50))
+                money(medianValue)
             } else {
                 null
             },

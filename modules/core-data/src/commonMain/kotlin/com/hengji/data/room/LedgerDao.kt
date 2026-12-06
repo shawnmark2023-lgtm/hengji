@@ -46,6 +46,22 @@ interface LedgerDao {
     @Query("SELECT * FROM transactions ORDER BY bookedOn, id")
     suspend fun transactions(): List<TransactionEntity>
 
+    @Query("SELECT * FROM transactions WHERE id IN (:ids)")
+    suspend fun transactionsByIds(ids: List<String>): List<TransactionEntity>
+
+    suspend fun transactionsByIdsChunked(
+        ids: List<String>,
+        chunkSize: Int = 500,
+    ): List<TransactionEntity> {
+        if (ids.isEmpty()) return emptyList()
+        require(chunkSize in 1..900) { "Chunk size must stay safely below SQLite's 999 bind parameter limit" }
+        return if (ids.size <= chunkSize) {
+            transactionsByIds(ids)
+        } else {
+            ids.chunked(chunkSize).flatMap { chunk -> transactionsByIds(chunk) }
+        }
+    }
+
     @Query("SELECT * FROM transactions WHERE id = :id")
     suspend fun transaction(id: String): TransactionEntity?
 
@@ -146,6 +162,9 @@ interface LedgerDao {
 
     @Query("SELECT * FROM maintenance_costs ORDER BY occurredOn, id")
     suspend fun maintenanceCosts(): List<MaintenanceCostEntity>
+
+    @Query("SELECT * FROM maintenance_costs WHERE assetId = :assetId")
+    suspend fun maintenanceCostsForAsset(assetId: String): List<MaintenanceCostEntity>
 
     @Upsert
     suspend fun upsertMaintenanceCost(entity: MaintenanceCostEntity)
@@ -262,6 +281,15 @@ interface LedgerDao {
         if (duplicate != null && duplicate.id != entity.id) {
             return 2 to requireNotNull(metadata()).revision
         }
+        entity.originalTransactionId?.let { originalId ->
+            require(entity.id != originalId) { "Transaction cannot reference itself as original" }
+            val original = requireNotNull(transaction(originalId)) {
+                "Refund references an unknown original transaction"
+            }
+            require(entity.deletedAtEpochMillis != null || original.deletedAtEpochMillis == null) {
+                "Active refund cannot reference a soft-deleted original transaction"
+            }
+        }
         val existed = transaction(entity.id) != null
         upsertTransaction(entity)
         return (if (existed) 1 else 0) to bumpRevision()
@@ -301,6 +329,9 @@ interface LedgerDao {
 
     @Transaction
     suspend fun atomicUpsertAsset(entity: AssetEntity): Long {
+        require(maintenanceCostsForAsset(entity.id).all { it.currency == entity.currency }) {
+            "Existing maintenance costs must use the asset purchase currency"
+        }
         require(marketQuotesForAsset(entity.id).all { it.currency == entity.currency }) {
             "Existing quotes must use the asset purchase currency"
         }
@@ -314,24 +345,43 @@ interface LedgerDao {
         purchaseTransaction: TransactionEntity?,
     ): Long {
         ensureInitialized()
+        require(maintenanceCostsForAsset(asset.id).all { it.currency == asset.currency }) {
+            "Existing maintenance costs must use the asset purchase currency"
+        }
         require(marketQuotesForAsset(asset.id).all { it.currency == asset.currency }) {
             "Existing quotes must use the asset purchase currency"
         }
-        upsertAsset(asset)
         if (purchaseTransaction != null) {
             val duplicate = purchaseTransaction.importFingerprint?.let {
                 transactionsByFingerprints(listOf(it)).firstOrNull()
             }
             if (duplicate == null || duplicate.id == purchaseTransaction.id) {
+                purchaseTransaction.originalTransactionId?.let { originalId ->
+                    require(purchaseTransaction.id != originalId) {
+                        "Transaction cannot reference itself as original"
+                    }
+                    val original = requireNotNull(transaction(originalId)) {
+                        "Refund references an unknown original transaction"
+                    }
+                    require(purchaseTransaction.deletedAtEpochMillis != null || original.deletedAtEpochMillis == null) {
+                        "Active refund cannot reference a soft-deleted original transaction"
+                    }
+                }
                 upsertTransaction(purchaseTransaction)
             }
         }
+        upsertAsset(asset)
         return bumpRevision()
     }
 
     @Transaction
     suspend fun atomicUpsertMaintenanceCost(entity: MaintenanceCostEntity): Long {
-        requireNotNull(asset(entity.assetId)) { "Cannot add maintenance cost for an unknown asset" }
+        val referencedAsset = requireNotNull(asset(entity.assetId)) {
+            "Cannot add maintenance cost for an unknown asset"
+        }
+        require(entity.currency == referencedAsset.currency) {
+            "Maintenance cost must use the asset purchase currency"
+        }
         upsertMaintenanceCost(entity)
         return bumpRevision()
     }
@@ -383,6 +433,27 @@ interface LedgerDao {
         val existingFingerprints = transactionsByFingerprintsChunked(requestedFingerprints)
             .mapNotNullTo(mutableSetOf()) { it.importFingerprint }
         val inserted = requestedTransactions.filter { it.importFingerprint !in existingFingerprints }
+        if (inserted.isNotEmpty()) {
+            val insertedIds = inserted.map { it.id }
+            require(transactionsByIdsChunked(insertedIds).isEmpty()) {
+                "Import batch contains a duplicate transaction id"
+            }
+            val insertedById = inserted.associateBy { it.id }
+            val externalOriginalIds = inserted
+                .mapNotNull { it.originalTransactionId }
+                .filter { it !in insertedById }
+                .distinct()
+            val externalOriginalsById = transactionsByIdsChunked(externalOriginalIds).associateBy { it.id }
+            for (tx in inserted) {
+                val originalId = tx.originalTransactionId ?: continue
+                require(tx.id != originalId) { "Transaction cannot reference itself as original" }
+                val original = insertedById[originalId] ?: externalOriginalsById[originalId]
+                requireNotNull(original) { "Refund references an unknown original transaction" }
+                require(tx.deletedAtEpochMillis != null || original.deletedAtEpochMillis == null) {
+                    "Active refund cannot reference a soft-deleted original transaction"
+                }
+            }
+        }
         insertImportBatch(batch)
         if (inserted.isNotEmpty()) {
             insertTransactions(inserted)

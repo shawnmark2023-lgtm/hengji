@@ -111,6 +111,31 @@ class DetectionTest {
         assertTrue(SubscriptionDetector.detect(transactions, cny).isEmpty())
     }
 
+    @Test
+    fun `zero-amount expenses are not falsely excluded as refunded and duplicate window anchors to start`() {
+        val zeroCharges = listOf(
+            tx("z1", 0, LocalDate(2026, 5, 1)),
+            tx("z2", 0, LocalDate(2026, 5, 1)),
+        )
+        assertEquals(1, DuplicateChargeDetector.detect(zeroCharges, cny).size)
+
+        val chainedDays = listOf(
+            tx("c1", 2_000, LocalDate(2026, 5, 1)),
+            tx("c2", 2_000, LocalDate(2026, 5, 2)),
+            tx("c3", 2_000, LocalDate(2026, 5, 3)),
+        )
+        val duplicates = DuplicateChargeDetector.detect(chainedDays, cny, maximumDayGap = 1, asOf = LocalDate(2026, 5, 3))
+        assertEquals(listOf(TransactionId("c1"), TransactionId("c2")), duplicates.single().transactionIds)
+
+        val driftedAmounts = listOf(
+            tx("a1", 1_000, LocalDate(2026, 1, 1)),
+            tx("a2", 1_070, LocalDate(2026, 2, 1)),
+            tx("a3", 1_140, LocalDate(2026, 3, 1)),
+            tx("a4", 1_215, LocalDate(2026, 4, 1)),
+        )
+        assertTrue(SubscriptionDetector.detect(driftedAmounts, cny).isEmpty())
+    }
+
     private fun tx(id: String, amount: Long, date: LocalDate) = Transaction(
         id = TransactionId(id),
         kind = TransactionKind.EXPENSE,

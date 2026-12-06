@@ -78,8 +78,17 @@ object SpendingMetrics {
         transactions: Iterable<Transaction>,
         period: DateRange,
         currency: CurrencyCode,
+    ): CategoryBreakdown = categoryBreakdownFromSpending(
+        included = spendingTransactions(transactions, period, currency),
+        period = period,
+        currency = currency,
+    )
+
+    internal fun categoryBreakdownFromSpending(
+        included: List<Transaction>,
+        period: DateRange,
+        currency: CurrencyCode,
     ): CategoryBreakdown {
-        val included = spendingTransactions(transactions, period, currency)
         val total = sumSpend(included, currency)
         val categories = included.groupBy { it.categoryId }.map { (category, rows) ->
             val net = sumSpend(rows, currency)
@@ -98,10 +107,24 @@ object SpendingMetrics {
         currentPeriod: DateRange,
         previousPeriod: DateRange,
         currency: CurrencyCode,
+    ): SpendingTrend = compareSpendingPeriods(
+        currentRows = spendingTransactions(transactions, currentPeriod, currency),
+        previousRows = spendingTransactions(transactions, previousPeriod, currency),
+        currentPeriod = currentPeriod,
+        previousPeriod = previousPeriod,
+        currency = currency,
+    )
+
+    internal fun compareSpendingPeriods(
+        currentRows: List<Transaction>,
+        previousRows: List<Transaction>,
+        currentPeriod: DateRange,
+        previousPeriod: DateRange,
+        currency: CurrencyCode,
     ): SpendingTrend {
         require(currentPeriod.days > 0 && previousPeriod.days > 0) { "Trend periods cannot be empty" }
-        val current = sumSpend(spendingTransactions(transactions, currentPeriod, currency), currency)
-        val previous = sumSpend(spendingTransactions(transactions, previousPeriod, currency), currency)
+        val current = sumSpend(currentRows, currency)
+        val previous = sumSpend(previousRows, currency)
         val delta = current - previous
         return SpendingTrend(
             currentPeriod = currentPeriod,
@@ -119,8 +142,16 @@ object SpendingMetrics {
         asOf: LocalDate,
     ): BudgetBurn {
         val included = spendingTransactions(transactions, budget.period, budget.amount.currency)
-            .filter { budget.categoryId == null || it.categoryId == budget.categoryId }
-            .filter { it.bookedOn <= asOf }
+        return budgetBurnFromPeriodSpending(budget, included, asOf)
+    }
+
+    internal fun budgetBurnFromPeriodSpending(
+        budget: Budget,
+        periodSpending: List<Transaction>,
+        asOf: LocalDate,
+    ): BudgetBurn {
+        val included = periodSpending
+            .filter { (budget.categoryId == null || it.categoryId == budget.categoryId) && it.bookedOn <= asOf }
         val net = sumSpend(included, budget.amount.currency)
         val consumed = if (net.minorUnits < 0) Money.zero(net.currency) else net
         val elapsed = when {
@@ -155,13 +186,24 @@ object SpendingMetrics {
         transactions: Iterable<Transaction>,
         period: DateRange,
         currency: CurrencyCode,
+    ): List<MerchantSpend> = merchantConcentrationFromSpending(
+        spendingRows = spendingTransactions(transactions, period, currency),
+        currency = currency,
+    )
+
+    internal fun merchantConcentrationFromSpending(
+        spendingRows: List<Transaction>,
+        currency: CurrencyCode,
     ): List<MerchantSpend> {
-        val rows = spendingTransactions(transactions, period, currency).filter { it.merchant != null }
+        val rows = spendingRows.filter { it.merchant != null }
         val total = sumSpend(rows, currency)
         return rows.groupBy { it.merchant!!.normalizedName }.map { (_, merchantRows) ->
             val net = sumSpend(merchantRows, currency)
+            val representative = merchantRows.maxWith(
+                compareBy<Transaction> { it.bookedOn }.thenBy { it.id.value },
+            ).merchant!!
             MerchantSpend(
-                merchant = merchantRows.first().merchant!!,
+                merchant = representative,
                 netSpend = net,
                 shareBasisPoints = ratioOrNull(net.minorUnits, total.minorUnits),
                 transactionCount = merchantRows.size,
@@ -178,14 +220,39 @@ object SpendingMetrics {
         require(thresholdMultipleBasisPoints >= 10_000) { "Large-expense multiple must be at least 1x" }
         val expenses = transactions.filter {
             !it.isDeleted && it.kind == TransactionKind.EXPENSE && it.bookedOn in period
-        }.also { rows -> requireCurrency(rows, currency) }.sortedBy { it.amount.minorUnits }
-        if (expenses.isEmpty()) return emptyList()
-        val median = medianMoney(expenses.map { it.amount })
+        }.also { rows -> requireCurrency(rows, currency) }
+        return largeExpensesFromExpenses(expenses, thresholdMultipleBasisPoints)
+    }
+
+    internal fun largeExpensesFromExpenses(
+        expenses: List<Transaction>,
+        thresholdMultipleBasisPoints: Long = 30_000,
+    ): List<LargeExpense> {
+        require(thresholdMultipleBasisPoints >= 10_000) { "Large-expense multiple must be at least 1x" }
+        val sorted = expenses.sortedBy { it.amount.minorUnits }
+        if (sorted.isEmpty()) return emptyList()
+        val median = medianSortedAmounts(sorted)
         if (median.minorUnits <= 0) return emptyList()
         val threshold = median.multiplyAndDivide(thresholdMultipleBasisPoints, 10_000)
-        return expenses.filter { it.amount >= threshold }.map {
+        return sorted.filter { it.amount >= threshold }.map {
             LargeExpense(it, median, ratioOrNull(it.amount.minorUnits, median.minorUnits))
-        }.sortedByDescending { it.transaction.amount.minorUnits }
+        }.sortedWith(
+            compareByDescending<LargeExpense> { it.transaction.amount.minorUnits }
+                .thenByDescending { it.transaction.bookedOn }
+                .thenBy { it.transaction.id.value },
+        )
+    }
+
+    private fun medianSortedAmounts(sorted: List<Transaction>): Money {
+        val currency = sorted.first().amount.currency
+        val middle = sorted.size / 2
+        val units = if (sorted.size % 2 == 1) {
+            sorted[middle].amount.minorUnits
+        } else {
+            val lower = sorted[middle - 1].amount.minorUnits
+            lower + (sorted[middle].amount.minorUnits - lower) / 2
+        }
+        return Money(units, currency)
     }
 
     internal fun ratioOrNull(numerator: Long, denominator: Long): Long? =

@@ -53,4 +53,33 @@ class LedgerCsvExporterTest {
         assertFalse("\"456\"" in restoredCsv)
         assertTrue("\"csv-deleted\"" in restoredCsv)
     }
+
+    @Test
+    fun formatsZeroDecimalCurrenciesAndEscapesTabAndOriginalTransactionId() {
+        val original = Transaction(
+            id = TransactionId("csv-jpy-1"),
+            kind = TransactionKind.EXPENSE,
+            amount = Money(1_500, CurrencyCode("JPY")),
+            bookedOn = LocalDate(2026, 7, 15),
+            categoryId = CategoryId("dining"),
+            merchant = Merchant("\t=CMD()"),
+        )
+        val refund = Transaction(
+            id = TransactionId("csv-jpy-refund"),
+            kind = TransactionKind.REFUND,
+            amount = Money(500, CurrencyCode("JPY")),
+            bookedOn = LocalDate(2026, 7, 16),
+            categoryId = CategoryId("dining"),
+            originalTransactionId = original.id,
+        )
+        val csv = LedgerCsvExporter.export(
+            LedgerSnapshot(1, listOf(original, refund), emptyList(), emptyList(), emptyList(), emptyList()),
+        )
+
+        assertTrue("originalTransactionId" in csv.lines().first())
+        assertTrue("\"1500\"" in csv)
+        assertFalse("\"15.00\"" in csv)
+        assertTrue("\"'\t=CMD()\"" in csv)
+        assertTrue("\"csv-jpy-1\"" in csv)
+    }
 }

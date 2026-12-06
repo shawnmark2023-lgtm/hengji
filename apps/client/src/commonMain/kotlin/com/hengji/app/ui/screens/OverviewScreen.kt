@@ -513,7 +513,7 @@ private fun MonthlyCashflowSummary(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClickLabel = "查看我的物品", onClick = onOpenAssets),
+                        .clickable(onClickLabel = "设置月预算", onClick = onEditMonthlyBudget),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

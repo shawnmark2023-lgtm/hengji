@@ -1,5 +1,52 @@
 # 测试与构建报告
 
+## 2026-12-06 全仓逻辑、算法与性能审计调优验证记录
+
+对 HENGJI（恒迹）全仓进行逻辑完整性、边界安全性、算法复杂度与 CI 可靠性深度审计，并在 **BEFORE/AFTER** 基准量化对比下完成全端协同调优与门禁验收（分支 `perf/audit-logic-algo-optimization`）：
+
+### 1. BEFORE vs AFTER 量化性能基准（5,000 笔真实场景账本 + Node OAuth 状态机）
+
+| 基准指标 | BEFORE Baseline | AFTER 实测 | 变化与说明 |
+| :--- | ---: | ---: | :--- |
+| 订阅检测 (`subscription_ms`) | `72.33 ms` | **`13.33 ms`** | **5.43x 提速（-81.6%）**：已排序数组 $O(1)$ 中位数与界定扩散容差，消除 $O(K^2 \log K)$ 重排序 |
+| 洞察生成 (`insight_ms`) | `39.67 ms` | **`30.00 ms`** | **-24.4%**：`InsightEngine.generate` 单遍账本分区索引 + 单次 `fullyRefundedExpenseIds` 计算 |
+| CSV 5k 导入 (`import_csv_5k_ms`) | `100.00 ms` | **`74.33 ms`** | **-25.7%**：零拷贝 UTF-8 字节上限快检 + 流式 FNV-1a 指纹校验 + 正则常量提升 |
+| CSV 5k 导出 (`csv_export_5k_ms`) | `34.00 ms` | **`24.67 ms`** | **-27.4%**：直接流式 `StringBuilder` 写入 + 预构建表头 + ISO 币种小数位精确格式化 |
+| 内存仓 5k 写入 (`inmemory_upsert_5k_ms`) | `287.00 ms` | **`143.00 ms`** | **2.01x 提速（-50.2%）**：`idByFingerprint` 与 `activeRefundIdsByOriginal` $O(1)$ 哈希索引替代全量扫描 |
+| 加密信封体积 (`protected_envelope_bytes`) | `3,670,570 B` | **`2,243,707 B`** | **体积缩减 38.9%（-1.43 MB）**：紧凑 JSON 载荷序列化（`prettyPrint=false`）+ AAD 绑定 `payloadSchemaVersion` |
+| 加密仓 5k 重开 (`protected_open_5k_ms`) | `190.67 ms` | **`125.33 ms`** | **1.52x 提速（-34.3%）**：单遍信封头/Base64 解码 + Schema v6 免 DOM 直解快路径 |
+| 加密仓 5k 冷写 (`protected_save_5k_ms`) | `533.00 ms` | **`563.00 ms`** | +30.00 ms（+5.6%）：单次未预热执行器冷启动包含首次 DPAPI 密钥创建与增强的关联退款/维护费全量校验 |
+| 本地类目推荐 500 次查询 | `249.00 ms` | **`207.00 ms` / `7.00 ms`** | 单遍历史扫描 `-16.9%`；Compose 新增 `MerchantCategoryIndex` 预建索引达 **`7.00 ms`（35.6x 提速）** |
+| Node OAuthStateStore 8k 创建+核销 | `459.25 ms` | **`140.07 ms`** | **3.28x 提速（-69.5%）**：`create 257.34→109.07 ms`、`consume 201.91→31.01 ms`（单调前缀 $O(1)$ 过期清理） |
+
+### 2. 核心逻辑与工程优化摘要
+
+1. **领域与存储正确性加固**：
+   - `Money.kt`、`DemoModels.kt`、`LedgerCsvExporter.kt`、`MoneyInputSanitizer.kt` 统一采用 `CurrencyCode.minorUnitScale()`（修复 `JPY` 等零小数币种 100 倍放大错位与 `Long.MIN_VALUE` 格式化边界；`sanitize` 在零小数模式拒绝小数点后移位放大）。
+   - `MarketQuote.kt` 与 `CostCalculator.kt`：构造期 fail-closed 检查 `landedPrice` 溢出、限制时间加分上限并无条件校验维护费币种；`Transaction.kt` 校验 `deletedAtEpochMillis >= 0`。
+   - 全仓储层（`InMemoryLedgerRepository`、`ProtectedLedgerRepository`、`RoomLedgerRepository` / `LedgerDao` / `validateLedgerSnapshot`）统一补齐“活跃退款不能挂接缺失/已软删原单”“维护成本与资产币种一致”校验，并升级 Room 至 **v7**（新增 `(originalTransactionId, deletedAtEpochMillis)` 与 `(bookedOn, id)` 索引及 `MIGRATION_6_7`，导出 `7.json`）。
+   - `StorageSecurity.kt` 与 `LedgerJsonCodec.kt`：信封增加并向 AAD 绑定 `payloadSchemaVersion`（兼容 v1/v2）；`CipherPayload` 实现结构化 `equals/hashCode`；`migrateToCurrent` 拒绝负版本号；`fitsUtf8ByteLimit` 提供 `<= maxBytes / 3` $O(1)$ 免扫描快路径。
+2. **分析、导入与全端 UI/服务端齐头并进**：
+   - `SubscriptionDetector`、`DuplicateChargeDetector`、`SpendingMetrics`、`InsightEngine` 修复零元交易误判全额退款、跨币种退款累计、金额聚类与重复扣款时间链式漂移、仅查首名商户漏掉次级高频商户、`.toInt()` 先截断再 `coerceIn` 溢出及多订阅档位 key 冲突问题；`InsightEngine` 支持单遍索引，`DomainDemoData` 预分组资产数据与单遍 6 个月趋势统计。
+   - `ImportParsing` 与 `ReviewedDocumentImport` 修复未闭合 BOM、非标准千分位逗号（如 `1,23.45`）、小数金额误命中 `MONTH_DAY` 日期及相邻交易行退款上下文串扰。
+   - `App.kt` & `OverviewScreen.kt` & `BuiltInPersonalInsightModelProvider.kt`：修复空预算行点击误跳转“我的物品”、`onDuplicateAsToday` 丢失收支方向/备注/币种、`recentEntryPresets` 缺失币种、AI 异步持久化覆盖并发偏好修改以及模型 `close()` 与推理并发释放生命周期风险。
+   - 鸿蒙 TS（`MoneyCore.ts`、`LedgerModels.ts`、`HarmonyBillImporter.ts`、`HarmonyInsightsEngine.ts`）同步升级 schema v6、`UTF-8` 真实字节上限检查、`\t`/`\r` 公式注入中和、千分位语法检验与多档订阅聚类；Python `price-intelligence` 强制 90 天报价新鲜度截断、`Decimal` 精确分位运算与 64 位整数上限。
+   - CI 与工程门禁：修复 `gradlew` Git 可执行权限（`100755`）、为 `setup-android` 补齐 `platform-tools`、移除 `connector-quality.yml` 无效 `cache: pip`、将 `harmony-readiness` 与鸿蒙 TS 严格编译单测接入 `run_quality.py` / `client-quality.yml` 并同步文档。
+
+### 3. 全量验证与质量门禁实测结果
+
+| 验证项目 | 实际结果 | 备注 |
+| :--- | :--- | :--- |
+| Kotlin 单元测试（Desktop + Android Host） | **328/328 通过（0 失败 / 0 跳过）** | `core-domain` 19、`core-data` Desktop 91 + AndroidHost 69、`core-insights` 39、`connectors` 24、`apps:client` 86 |
+| 多平台编译与打包（Desktop/Android/iOS） | **BUILD SUCCESSFUL** | `:apps:client:androidApp:assembleDebug`、`:apps:client:compileKotlinIosArm64` 在 `X:` subst 下编译打包通过（模拟器与签名需 macOS/真机环境） |
+| 鸿蒙 TS 严格编译与单测 | **通过：6/6 用例（3 套件）** | `tsc --strict` + `node --test` |
+| Node `connector-gateway` | **通过：6/6 用例** | `npm run build && npm test`（含时钟回拨与单调前缀清理回归） |
+| Python `price-intelligence` | **通过：5/5 用例** | `python -m unittest discover -s tests -v`（含 90 天过期剔除与超大整数拒绝） |
+| 质量与供应链门禁（`run_quality.py`） | **10/10 全部通过** | `formatting`（219）、`architecture`（44）、`release-guards`（431）、`apple-readiness`（42）、`harmony-readiness`（26）、`reproducibility`（18 / 1519 坐标）、`supply-chain-inventory`（355 / 280 组件）、`malformed-import`（8/8）、`large-ledger`（10 万行 `151 ms`、`43.39 MiB`）、`coverage`（行/分支：`core-domain` `95.13%/63.22%`、`core-insights` `96.78%/62.47%`、`connectors` `90.60%/55.82%`） |
+| 财务应用合规校验（`validate_finance_app.py`） | **通过：`files=755 errors=0 warnings=0`** | — |
+
+---
+
 ## 2026-12-05 Apple HIG & Material 3 全端 UI 重构与多端图标重绘验证记录
 
 遵循 Apple Human Interface Guidelines（Apple Wallet / Copilot Money 层次感、去框线表面层级、连续曲率超椭圆）与 Google Material Design 3（Tonal Surface Containers、双态导航图标、curated 9 分类语义色板），完成全端 UI 视觉重设计与品牌图标替换，并在所有端同步通过验证：

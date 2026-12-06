@@ -5,6 +5,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import cast
 
+MAX_MINOR_UNITS = 9_223_372_036_854_775_807
+
 
 class Provenance(StrEnum):
     MANUAL = "manual"
@@ -32,6 +34,10 @@ class MarketQuote:
             raise ValueError("provider_id and title are required")
         if self.price_minor < 0 or self.shipping_minor < 0:
             raise ValueError("prices must use non-negative minor units")
+        if self.price_minor > MAX_MINOR_UNITS or self.shipping_minor > MAX_MINOR_UNITS:
+            raise ValueError("prices must fit within 64-bit signed integer minor units")
+        if self.price_minor + self.shipping_minor > MAX_MINOR_UNITS:
+            raise ValueError("delivered price must fit within 64-bit signed integer minor units")
         if len(self.currency) != 3 or not self.currency.isupper() or not self.currency.isalpha():
             raise ValueError("currency must be a three-letter uppercase code")
         if self.observed_at.tzinfo is None:
@@ -75,6 +81,7 @@ class EstimateRequest:
     quotes: tuple[MarketQuote, ...]
     minimum_match_confidence: float = 0.55
     freshness_half_life_days: int = 30
+    max_quote_age_days: int = 90
 
     def __post_init__(self) -> None:
         if len(self.currency) != 3 or not self.currency.isupper() or not self.currency.isalpha():
@@ -87,6 +94,8 @@ class EstimateRequest:
             raise ValueError("minimum_match_confidence must be between zero and one")
         if not 1 <= self.freshness_half_life_days <= 365:
             raise ValueError("freshness_half_life_days must be between 1 and 365")
+        if not 1 <= self.max_quote_age_days <= 3650:
+            raise ValueError("max_quote_age_days must be between 1 and 3650")
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> EstimateRequest:
@@ -108,6 +117,7 @@ class EstimateRequest:
             quotes=tuple(quotes),
             minimum_match_confidence=_optional_number(value, "minimumMatchConfidence", 0.55),
             freshness_half_life_days=_optional_integer(value, "freshnessHalfLifeDays", 30),
+            max_quote_age_days=_optional_integer(value, "maxQuoteAgeDays", 90),
         )
 
 
@@ -161,6 +171,8 @@ def _integer(value: dict[str, object], field: str) -> int:
     result = value.get(field)
     if not isinstance(result, int) or isinstance(result, bool):
         raise ValueError(f"{field} must be an integer")
+    if abs(result) > MAX_MINOR_UNITS:
+        raise ValueError(f"{field} exceeds supported 64-bit integer range")
     return result
 
 

@@ -37,8 +37,14 @@ import kotlinx.datetime.LocalDate
 internal object DomainDemoData {
     val initialSnapshot: LedgerSnapshot = DemoLedger.snapshot()
 
-    private fun estimates(snapshot: LedgerSnapshot, asOf: LocalDate) = snapshot.assets.mapNotNull { asset ->
-        MarketQuoteEstimator.estimate(asset.id, snapshot.marketQuotes, asOf)?.let { asset.id to it }
+    private fun estimates(
+        snapshot: LedgerSnapshot,
+        asOf: LocalDate,
+        quotesByAsset: Map<com.hengji.domain.AssetId, List<com.hengji.domain.MarketQuote>> =
+            snapshot.marketQuotes.groupBy { it.assetId },
+    ) = snapshot.assets.mapNotNull { asset ->
+        val quotes = quotesByAsset[asset.id].orEmpty()
+        MarketQuoteEstimator.estimate(asset.id, quotes, asOf)?.let { asset.id to it }
     }.toMap()
 
     fun transactions(snapshot: LedgerSnapshot, asOf: LocalDate): List<DemoTransaction> {
@@ -80,10 +86,13 @@ internal object DomainDemoData {
     }
 
     fun assets(snapshot: LedgerSnapshot, asOf: LocalDate): List<DemoAsset> {
-        val estimates = estimates(snapshot, asOf)
+        val quotesByAsset = snapshot.marketQuotes.groupBy { it.assetId }
+        val maintenanceByAsset = snapshot.maintenanceCosts.groupBy { it.assetId }
+        val usageByAsset = snapshot.usageEvents.groupBy { it.assetId }
+        val estimates = estimates(snapshot, asOf, quotesByAsset)
         return snapshot.assets.map { asset ->
             val estimate = estimates[asset.id]
-            val assetQuotes = snapshot.marketQuotes.filter { it.assetId == asset.id && it.collectedOn <= asOf }
+            val assetQuotes = quotesByAsset[asset.id].orEmpty().filter { it.collectedOn <= asOf }
             val nonDemoQuotes = assetQuotes.filter {
                 it.provenance != QuoteProvenance.DEMO &&
                     it.price.currency == asset.purchasePrice.currency
@@ -93,14 +102,14 @@ internal object DomainDemoData {
             val latestQuoteDateLabel = latestQuoteDate?.let {
                 "${it.month.ordinal + 1} 月 ${it.day} 日"
             }
-            val assetMaintenance = snapshot.maintenanceCosts.filter { it.assetId == asset.id }
+            val assetMaintenance = maintenanceByAsset[asset.id].orEmpty()
             val maintenanceTotalMinor = assetMaintenance.fold(0L) { sum, cost ->
                 ExactMath.add(sum, cost.amount.minorUnits)
             }
             val metrics = AssetCostCalculator.calculate(
                 asset = asset,
                 maintenanceCosts = assetMaintenance,
-                usageEvents = snapshot.usageEvents.filter { it.assetId == asset.id },
+                usageEvents = usageByAsset[asset.id].orEmpty(),
                 asOf = asOf,
                 residualValue = estimate?.median ?: asset.currentEstimatedValue ?: Money.zero(asset.purchasePrice.currency),
             )
@@ -386,6 +395,7 @@ internal object DomainDemoData {
                 annualEquivalentMinor = annual,
                 paymentCount = candidate.paymentCount,
                 nextExpectedLabel = "${candidate.nextExpectedOn.month.ordinal + 1} 月 ${candidate.nextExpectedOn.day} 日",
+                currencyCode = candidate.typicalAmount.currency.value,
             )
         }
 
@@ -399,17 +409,39 @@ internal object DomainDemoData {
     ): LocalFinanceSnapshot? {
         if (cnyTransactions.isEmpty() && foreignCounts.isEmpty()) return null
         val currentRange = DateRange(currentPeriodStart, nextPeriodStart)
-        val currentMonthRows = cnyTransactions.filter { it.bookedOn in currentRange }
-        val monthSpend = currentMonthRows
-            .filter { it.kind != TransactionKind.INCOME }
-            .fold(0L) { acc, tx ->
-                val contribution = if (tx.kind == TransactionKind.REFUND) -tx.amount.minorUnits else tx.amount.minorUnits
-                ExactMath.add(acc, contribution)
+        val baseMonthIndex = currentPeriodStart.year * 12 + currentPeriodStart.month.ordinal
+        val earliestTrendIndex = baseMonthIndex - 5
+        val trendSpendRaw = LongArray(6)
+        val trendIncomeRaw = LongArray(6)
+        val currentMonthRows = ArrayList<Transaction>()
+        var monthSpendRaw = 0L
+        var monthIncome = 0L
+        var maxCurrentDay = 0L
+        for (tx in cnyTransactions) {
+            val monthIndex = tx.bookedOn.year * 12 + tx.bookedOn.month.ordinal
+            if (monthIndex == baseMonthIndex) {
+                currentMonthRows.add(tx)
+                if (tx.bookedOn.day.toLong() > maxCurrentDay) {
+                    maxCurrentDay = tx.bookedOn.day.toLong()
+                }
+                if (tx.kind == TransactionKind.INCOME) {
+                    monthIncome = ExactMath.add(monthIncome, tx.amount.minorUnits)
+                } else {
+                    val delta = if (tx.kind == TransactionKind.REFUND) -tx.amount.minorUnits else tx.amount.minorUnits
+                    monthSpendRaw = ExactMath.add(monthSpendRaw, delta)
+                }
             }
-            .coerceAtLeast(0L)
-        val monthIncome = currentMonthRows
-            .filter { it.kind == TransactionKind.INCOME }
-            .fold(0L) { acc, tx -> ExactMath.add(acc, tx.amount.minorUnits) }
+            val slot = monthIndex - earliestTrendIndex
+            if (slot in 0..5) {
+                if (tx.kind == TransactionKind.INCOME) {
+                    trendIncomeRaw[slot] = ExactMath.add(trendIncomeRaw[slot], tx.amount.minorUnits)
+                } else {
+                    val delta = if (tx.kind == TransactionKind.REFUND) -tx.amount.minorUnits else tx.amount.minorUnits
+                    trendSpendRaw[slot] = ExactMath.add(trendSpendRaw[slot], delta)
+                }
+            }
+        }
+        val monthSpend = monthSpendRaw.coerceAtLeast(0L)
         val savingsRateBp = if (monthIncome > 0L) {
             ExactMath.multiplyDivideRounded(
                 ExactMath.subtract(monthIncome, monthSpend),
@@ -421,8 +453,7 @@ internal object DomainDemoData {
             null
         }
         val activePeriodDays = if (isHistoricalAnchor) {
-            currentMonthRows.maxOfOrNull { it.bookedOn.day.toLong() }
-                ?: (nextPeriodStart.toEpochDays() - currentPeriodStart.toEpochDays())
+            if (maxCurrentDay > 0L) maxCurrentDay else (nextPeriodStart.toEpochDays() - currentPeriodStart.toEpochDays())
         } else {
             asOf.day.toLong()
         }.coerceAtLeast(1L)
@@ -432,24 +463,12 @@ internal object DomainDemoData {
             activePeriodDays,
             MoneyRounding.HALF_AWAY_FROM_ZERO,
         )
-        val trend = (-5..0).map { offset ->
-            val monthStart = shiftMonth(currentPeriodStart, offset)
-            val monthEnd = shiftMonth(monthStart, 1)
-            val range = DateRange(monthStart, monthEnd)
-            val rows = cnyTransactions.filter { it.bookedOn in range }
-            val mSpend = rows
-                .filter { it.kind != TransactionKind.INCOME }
-                .fold(0L) { acc, tx ->
-                    ExactMath.add(acc, if (tx.kind == TransactionKind.REFUND) -tx.amount.minorUnits else tx.amount.minorUnits)
-                }
-                .coerceAtLeast(0L)
-            val mIncome = rows
-                .filter { it.kind == TransactionKind.INCOME }
-                .fold(0L) { acc, tx -> ExactMath.add(acc, tx.amount.minorUnits) }
+        val trend = (0..5).map { slot ->
+            val monthStart = shiftMonth(currentPeriodStart, slot - 5)
             MonthlyCashflowPoint(
                 monthLabel = "${monthStart.month.ordinal + 1}月",
-                spendMinor = mSpend,
-                incomeMinor = mIncome,
+                spendMinor = trendSpendRaw[slot].coerceAtLeast(0L),
+                incomeMinor = trendIncomeRaw[slot],
             )
         }
         val topMerchants = SpendingMetrics.merchantConcentration(

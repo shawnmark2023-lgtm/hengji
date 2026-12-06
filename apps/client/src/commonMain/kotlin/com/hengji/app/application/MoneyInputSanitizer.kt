@@ -5,8 +5,9 @@ package com.hengji.app.application
  * Keeps at most one decimal point and two decimal digits without modifying domain money math.
  */
 object MoneyInputSanitizer {
-    fun sanitize(raw: String): String {
+    fun sanitize(raw: String, maxDecimals: Int = 2): String {
         if (raw.isEmpty()) return ""
+        val allowedDecimals = maxDecimals.coerceIn(0, 4)
         val mapped = StringBuilder(raw.length)
         var seenDot = false
         var decimals = 0
@@ -18,7 +19,7 @@ object MoneyInputSanitizer {
             }
             if (normalized in '0'..'9') {
                 if (seenDot) {
-                    if (decimals < 2) {
+                    if (decimals < allowedDecimals) {
                         mapped.append(normalized)
                         decimals += 1
                     }
@@ -26,10 +27,12 @@ object MoneyInputSanitizer {
                     mapped.append(normalized)
                 }
             } else if (normalized == '.' && !seenDot) {
-                if (mapped.isEmpty()) {
-                    mapped.append("0.")
-                } else {
-                    mapped.append('.')
+                if (allowedDecimals > 0) {
+                    if (mapped.isEmpty()) {
+                        mapped.append("0.")
+                    } else {
+                        mapped.append('.')
+                    }
                 }
                 seenDot = true
             }

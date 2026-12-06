@@ -13,7 +13,12 @@ data class LedgerMetadataEntity(
 @Entity(
     tableName = "transactions",
     primaryKeys = ["id"],
-    indices = [Index(value = ["importFingerprint"], unique = true), Index(value = ["assetId"])],
+    indices = [
+        Index(value = ["importFingerprint"], unique = true),
+        Index(value = ["assetId"]),
+        Index(value = ["originalTransactionId", "deletedAtEpochMillis"]),
+        Index(value = ["bookedOn", "id"]),
+    ],
 )
 data class TransactionEntity(
     val id: String,

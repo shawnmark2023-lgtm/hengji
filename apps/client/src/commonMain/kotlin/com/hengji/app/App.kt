@@ -92,6 +92,7 @@ import com.hengji.app.model.DemoTransaction
 import com.hengji.app.model.DomainDemoData
 import com.hengji.app.model.HengjiCategories
 import com.hengji.app.model.currencyDisplayPrefix
+import com.hengji.app.model.formatMinorUnitsInput
 import com.hengji.app.model.formatMoney
 import com.hengji.app.model.parseMoneyToMinor
 import com.hengji.app.model.withModelResult
@@ -259,6 +260,10 @@ fun HengjiApp(
     var quickEntryMerchant by rememberSaveable { mutableStateOf("") }
     var quickEntryAmountMinor by rememberSaveable { mutableStateOf<Long?>(null) }
     var quickEntryCategory by rememberSaveable { mutableStateOf("其他") }
+    var quickEntryKind by remember { mutableStateOf(TransactionKind.EXPENSE) }
+    var quickEntryNote by rememberSaveable { mutableStateOf("") }
+    var quickEntryCurrencyCode by rememberSaveable { mutableStateOf("CNY") }
+    var quickEntrySessionNonce by remember { mutableStateOf(0) }
     var quickEntryDisclosure by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val transactionDeletionCoordinator = remember(gateway) { TransactionDeletionCoordinator(gateway) }
@@ -304,6 +309,10 @@ fun HengjiApp(
         quickEntryMerchant = request.merchant
         quickEntryAmountMinor = request.amountMinor
         quickEntryCategory = request.categoryLabel
+        quickEntryKind = TransactionKind.EXPENSE
+        quickEntryNote = ""
+        quickEntryCurrencyCode = "CNY"
+        quickEntrySessionNonce += 1
         quickEntryDisclosure = request.sourceDisclosure
         editingTransactionId = null
         showAddTransaction = true
@@ -406,11 +415,11 @@ fun HengjiApp(
         }
     }
 
-    fun persistInsightPreferences(
-        preferences: InsightPreferenceRecord,
+    fun updateInsightPreferences(
         busyKey: String?,
         resetting: Boolean,
         successMessage: String,
+        transform: (InsightPreferenceRecord) -> InsightPreferenceRecord,
     ) {
         if (storageBusy) return
         scope.launch {
@@ -420,7 +429,8 @@ fun HengjiApp(
             insightFeedbackBusyKey = busyKey
             insightFeedbackResetting = resetting
             try {
-                gateway.saveInsightPreferences(preferences)
+                val latest = gateway.snapshot().insightPreferences
+                gateway.saveInsightPreferences(transform(latest))
                 snapshot = gateway.snapshot()
                 insightFeedbackStatus = successMessage
             } catch (error: CancellationException) {
@@ -484,6 +494,7 @@ fun HengjiApp(
                     category = categoryLabelForId(transaction.categoryId.value),
                     amountMinor = transaction.amount.minorUnits,
                     kind = transaction.kind,
+                    currencyCode = transaction.amount.currency.value,
                 )
             }
             .toList()
@@ -546,26 +557,31 @@ fun HengjiApp(
         val elapsedLabel = formatSecondsTenths(elapsedMillis)
         when (result) {
             is PersonalInsightGenerationResult.Generated -> {
-                insightModelResult = result
                 val createdAt = Clock.System.now().toEpochMilliseconds()
-                val currentPreferences = currentSnapshot.insightPreferences
-                val history = (
-                    currentPreferences.personalAnalysisHistory +
-                        result.toPersonalAnalysisRecord(createdAt)
-                    ).takeLast(12)
                 val previousSavedAt = lastSavedAnalysisCreatedAtMillis
                 val previousElapsed = lastSavedAnalysisElapsedLabel
                 try {
-                    lastSavedAnalysisCreatedAtMillis = createdAt
-                    lastSavedAnalysisElapsedLabel = elapsedLabel
-                    insightModelStatus = "专属分析已保存在本机（耗时 $elapsedLabel 秒）；以后会结合新记录和你的反馈继续学习。"
-                    gateway.saveInsightPreferences(
-                        currentPreferences.copy(
-                            updatedAtEpochMillis = createdAt,
-                            personalAnalysisHistory = history,
-                        ),
-                    )
-                    snapshot = gateway.snapshot()
+                    val latestPreferences = gateway.snapshot().insightPreferences
+                    if (!latestPreferences.personalAiEnabled) {
+                        insightModelResult = null
+                        insightModelStatus = "智能分析已关闭；不会加载模型，记账和账单仍可正常使用。"
+                    } else {
+                        val history = (
+                            latestPreferences.personalAnalysisHistory +
+                                result.toPersonalAnalysisRecord(createdAt)
+                            ).takeLast(12)
+                        insightModelResult = result
+                        lastSavedAnalysisCreatedAtMillis = createdAt
+                        lastSavedAnalysisElapsedLabel = elapsedLabel
+                        insightModelStatus = "专属分析已保存在本机（耗时 $elapsedLabel 秒）；以后会结合新记录和你的反馈继续学习。"
+                        gateway.saveInsightPreferences(
+                            latestPreferences.copy(
+                                updatedAtEpochMillis = createdAt,
+                                personalAnalysisHistory = history,
+                            ),
+                        )
+                        snapshot = gateway.snapshot()
+                    }
                 } catch (error: CancellationException) {
                     lastSavedAnalysisCreatedAtMillis = previousSavedAt
                     lastSavedAnalysisElapsedLabel = previousElapsed
@@ -798,11 +814,7 @@ fun HengjiApp(
                                 insightModelResult = null
                             }
                             val updatedAt = Clock.System.now().toEpochMilliseconds()
-                            persistInsightPreferences(
-                                preferences = currentSnapshot.insightPreferences.copy(
-                                    personalAiEnabled = enabled,
-                                    updatedAtEpochMillis = updatedAt,
-                                ),
+                            updateInsightPreferences(
                                 busyKey = null,
                                 resetting = false,
                                 successMessage = if (enabled) {
@@ -810,43 +822,50 @@ fun HengjiApp(
                                 } else {
                                     "智能分析已关闭，模型不会再运行"
                                 },
-                            )
+                            ) { latest ->
+                                latest.copy(
+                                    personalAiEnabled = enabled,
+                                    updatedAtEpochMillis = updatedAt,
+                                )
+                            }
                         },
                         onFeedback = { deduplicationKey, feedback ->
                             val updatedAt = Clock.System.now().toEpochMilliseconds()
-                            val preferences = InsightFeedbackReducer.apply(
-                                current = currentSnapshot.insightPreferences,
-                                deduplicationKey = deduplicationKey,
-                                insightType = insights.first { it.deduplicationKey == deduplicationKey }.type,
-                                feedback = feedback,
-                                nowEpochMillis = updatedAt,
-                            )
+                            val targetInsightType = insights.first { it.deduplicationKey == deduplicationKey }.type
                             val message = when (feedback) {
                                 InsightFeedback.ADOPTED -> "已采纳建议，反馈已保存到本机"
                                 InsightFeedback.SNOOZED -> "已稍后 7 天，届时建议会重新出现"
                                 InsightFeedback.IGNORED -> "已忽略建议，可通过“恢复默认”找回"
                                 InsightFeedback.NEW -> error("NEW is not a user feedback action")
                             }
-                            persistInsightPreferences(
-                                preferences = preferences,
+                            updateInsightPreferences(
                                 busyKey = deduplicationKey,
                                 resetting = false,
                                 successMessage = message,
-                            )
+                            ) { latest ->
+                                InsightFeedbackReducer.apply(
+                                    current = latest,
+                                    deduplicationKey = deduplicationKey,
+                                    insightType = targetInsightType,
+                                    feedback = feedback,
+                                    nowEpochMillis = updatedAt,
+                                )
+                            }
                         },
                         onResetFeedback = {
                             val updatedAt = Clock.System.now().toEpochMilliseconds()
-                            persistInsightPreferences(
-                                preferences = InsightFeedbackReducer.reset(updatedAt).copy(
-                                    personalAiEnabled = currentSnapshot.insightPreferences.personalAiEnabled,
-                                    onboardingCompletedAtEpochMillis =
-                                        currentSnapshot.insightPreferences.onboardingCompletedAtEpochMillis,
-                                    monthlyBudgetMinor = currentSnapshot.insightPreferences.monthlyBudgetMinor,
-                                ),
+                            updateInsightPreferences(
                                 busyKey = null,
                                 resetting = true,
                                 successMessage = "已恢复默认建议偏好",
-                            )
+                            ) { latest ->
+                                InsightFeedbackReducer.reset(updatedAt).copy(
+                                    personalAiEnabled = latest.personalAiEnabled,
+                                    onboardingCompletedAtEpochMillis = latest.onboardingCompletedAtEpochMillis,
+                                    monthlyBudgetMinor = latest.monthlyBudgetMinor,
+                                    personalAnalysisHistory = latest.personalAnalysisHistory,
+                                )
+                            }
                         },
                     )
                     AppDestination.Settings -> SettingsScreen(
@@ -1000,17 +1019,20 @@ fun HengjiApp(
             !it.isDeleted && it.originalTransactionId == editingTransaction.id
         }
         if (showAddTransaction || editingTransaction != null) {
+            val activeCurrencyCode = editingTransaction?.amount?.currency?.value ?: quickEntryCurrencyCode
             AddTransactionDialog(
                 title = if (editingTransaction == null) "记一笔" else "编辑这笔账",
+                dialogKey = editingTransaction?.id?.value ?: "new-$quickEntrySessionNonce",
                 initialMerchant = editingTransaction?.merchant?.displayName ?: quickEntryMerchant,
-                initialAmount = editingTransaction?.amount?.minorUnits?.let(::minorUnitsToInput)
-                    ?: quickEntryAmountMinor?.let(::minorUnitsToInput).orEmpty(),
+                initialAmount = editingTransaction?.let {
+                    formatMinorUnitsInput(it.amount.minorUnits, it.amount.currency.value)
+                } ?: quickEntryAmountMinor?.let { formatMinorUnitsInput(it, activeCurrencyCode) }.orEmpty(),
                 initialCategory = editingTransaction?.categoryId?.value?.let(::categoryLabelForId)
                     ?: quickEntryCategory,
-                initialKind = editingTransaction?.kind ?: TransactionKind.EXPENSE,
+                initialKind = editingTransaction?.kind ?: quickEntryKind,
                 initialBookedOn = editingTransaction?.bookedOn ?: today,
-                initialNote = editingTransaction?.note.orEmpty(),
-                initialCurrencyCode = editingTransaction?.amount?.currency?.value ?: "CNY",
+                initialNote = editingTransaction?.note ?: quickEntryNote,
+                initialCurrencyCode = activeCurrencyCode,
                 currencyEditable = editingTransaction == null ||
                     (editingTransaction.kind != TransactionKind.REFUND && !editingHasLinkedRefund),
                 isNewEntry = editingTransaction == null,
@@ -1043,13 +1065,20 @@ fun HengjiApp(
                     quickEntryMerchant = ""
                     quickEntryAmountMinor = null
                     quickEntryCategory = "其他"
+                    quickEntryKind = TransactionKind.EXPENSE
+                    quickEntryNote = ""
+                    quickEntryCurrencyCode = "CNY"
                     quickEntryDisclosure = null
                 },
-                onDuplicateAsToday = { merchant, category, amountMinor, _, _, _ ->
+                onDuplicateAsToday = { merchant, category, amountMinor, duplicatedKind, duplicatedNote, duplicatedCurrencyCode ->
                     editingTransactionId = null
                     quickEntryMerchant = merchant
                     quickEntryAmountMinor = amountMinor
                     quickEntryCategory = category
+                    quickEntryKind = duplicatedKind
+                    quickEntryNote = duplicatedNote
+                    quickEntryCurrencyCode = duplicatedCurrencyCode
+                    quickEntrySessionNonce += 1
                     quickEntryDisclosure = "已按原账单预填为今日新账单，请确认后保存"
                     showAddTransaction = true
                 },
@@ -1090,6 +1119,9 @@ fun HengjiApp(
                             quickEntryMerchant = ""
                             quickEntryAmountMinor = null
                             quickEntryCategory = "其他"
+                            quickEntryKind = TransactionKind.EXPENSE
+                            quickEntryNote = ""
+                            quickEntryCurrencyCode = "CNY"
                             quickEntryDisclosure = null
                             actionToastMessage = "已保存「$merchant」，可继续记下一笔"
                         } else {
@@ -1098,6 +1130,9 @@ fun HengjiApp(
                             quickEntryMerchant = ""
                             quickEntryAmountMinor = null
                             quickEntryCategory = "其他"
+                            quickEntryKind = TransactionKind.EXPENSE
+                            quickEntryNote = ""
+                            quickEntryCurrencyCode = "CNY"
                             quickEntryDisclosure = null
                             destination = AppDestination.Ledger
                             actionToastMessage = if (editingTransaction == null) {
@@ -1146,15 +1181,16 @@ fun HengjiApp(
                 onSave = { budgetMinor ->
                     val updatedAt = Clock.System.now().toEpochMilliseconds()
                     showMonthlyBudgetDialog = false
-                    persistInsightPreferences(
-                        preferences = currentSnapshot.insightPreferences.copy(
-                            monthlyBudgetMinor = budgetMinor,
-                            updatedAtEpochMillis = updatedAt,
-                        ),
+                    updateInsightPreferences(
                         busyKey = null,
                         resetting = false,
                         successMessage = if (budgetMinor == null) "月预算已清除" else "月预算已保存到本机",
-                    )
+                    ) { latest ->
+                        latest.copy(
+                            monthlyBudgetMinor = budgetMinor,
+                            updatedAtEpochMillis = updatedAt,
+                        )
+                    }
                     actionToastMessage = if (budgetMinor == null) "月预算已清除" else "月预算已更新"
                 },
             )
@@ -1380,15 +1416,16 @@ fun HengjiApp(
                 showFirstRunGuideAgain = false
                 firstRunGuideDismissedThisSession = true
                 val completedAt = Clock.System.now().toEpochMilliseconds()
-                persistInsightPreferences(
-                    preferences = currentSnapshot.insightPreferences.copy(
-                        onboardingCompletedAtEpochMillis = completedAt,
-                        updatedAtEpochMillis = completedAt,
-                    ),
+                updateInsightPreferences(
                     busyKey = null,
                     resetting = false,
                     successMessage = "使用教程已完成，可在设置里重新打开",
-                )
+                ) { latest ->
+                    latest.copy(
+                        onboardingCompletedAtEpochMillis = completedAt,
+                        updatedAtEpochMillis = completedAt,
+                    )
+                }
             }
             FirstRunGuide(
                 onFinished = ::finishFirstRunGuide,
@@ -1415,6 +1452,7 @@ private fun currentLocalDate(): LocalDate =
 @Composable
 private fun AddTransactionDialog(
     title: String,
+    dialogKey: String,
     initialMerchant: String,
     initialAmount: String,
     initialCategory: String,
@@ -1451,18 +1489,26 @@ private fun AddTransactionDialog(
         keepOpen: Boolean,
     ) -> Unit,
 ) {
-    var quickLine by remember { mutableStateOf("") }
-    var quickParseFeedback by remember { mutableStateOf<String?>(null) }
-    var merchant by remember(initialMerchant) { mutableStateOf(initialMerchant) }
-    var amount by remember(initialAmount) { mutableStateOf(initialAmount) }
-    var category by remember(initialCategory) { mutableStateOf(initialCategory) }
-    var categoryManuallyPicked by remember(initialCategory) { mutableStateOf(!isNewEntry) }
-    var autoCategoryApplied by remember { mutableStateOf(false) }
-    var kind by remember(initialKind) { mutableStateOf(initialKind) }
-    var bookedOnInput by remember(initialBookedOn) { mutableStateOf(initialBookedOn.toString()) }
-    var note by remember(initialNote) { mutableStateOf(initialNote) }
-    var currencyCode by remember(initialCurrencyCode) { mutableStateOf(initialCurrencyCode) }
-    val amountMinor = parseMoneyToMinor(amount)
+    var quickLine by remember(dialogKey) { mutableStateOf("") }
+    var quickParseFeedback by remember(dialogKey) { mutableStateOf<String?>(null) }
+    var merchant by remember(dialogKey, initialMerchant) { mutableStateOf(initialMerchant) }
+    var amount by remember(dialogKey, initialAmount) { mutableStateOf(initialAmount) }
+    var category by remember(dialogKey, initialCategory) { mutableStateOf(initialCategory) }
+    var categoryManuallyPicked by remember(dialogKey, initialCategory) { mutableStateOf(!isNewEntry) }
+    var autoCategoryApplied by remember(dialogKey) { mutableStateOf(false) }
+    var kind by remember(dialogKey, initialKind) { mutableStateOf(initialKind) }
+    var bookedOnInput by remember(dialogKey, initialBookedOn) { mutableStateOf(initialBookedOn.toString()) }
+    var note by remember(dialogKey, initialNote) { mutableStateOf(initialNote) }
+    var currencyCode by remember(dialogKey, initialCurrencyCode) { mutableStateOf(initialCurrencyCode) }
+    val currencyScale = remember(currencyCode) {
+        if (currencyCode.length == 3 && currencyCode.all { it in 'A'..'Z' }) {
+            CurrencyCode(currencyCode).minorUnitScale()
+        } else {
+            2
+        }
+    }
+    val categoryIndex = remember(history) { LocalCategorySuggester.buildIndex(history) }
+    val amountMinor = parseMoneyToMinor(amount, currencyCode)
     val amountError = amount.isNotEmpty() && (amountMinor == null || amountMinor <= 0)
     val bookedOn = runCatching { LocalDate.parse(bookedOnInput) }.getOrNull()
     val dateError = bookedOnInput.isNotEmpty() && (bookedOn == null || bookedOn > asOf)
@@ -1471,12 +1517,12 @@ private fun AddTransactionDialog(
     val dayBeforeYesterday = LocalDate.fromEpochDays(asOf.toEpochDays() - 2)
 
     fun applyQuickParse() {
-        val parsed = QuickEntryTextParser.parse(quickLine, asOf, history)
+        val parsed = QuickEntryTextParser.parse(quickLine, asOf, history, categoryIndex, currencyCode)
         if (parsed == null) {
             quickParseFeedback = "请输入包含商户或金额的短句"
         } else {
             if (parsed.merchant.isNotBlank()) merchant = parsed.merchant
-            parsed.amountMinor?.let { amount = minorUnitsToInput(it) }
+            parsed.amountMinor?.let { amount = formatMinorUnitsInput(it, currencyCode) }
             bookedOnInput = parsed.bookedOn.toString()
             kind = parsed.kind
             category = parsed.categoryLabel
@@ -1592,7 +1638,7 @@ private fun AddTransactionDialog(
                     onValueChange = { updated ->
                         merchant = updated
                         if (isNewEntry && !categoryManuallyPicked) {
-                            val suggested = LocalCategorySuggester.suggest(updated, history)
+                            val suggested = categoryIndex.suggest(updated)
                             if (suggested != "其他" || updated.isBlank()) {
                                 category = suggested
                                 autoCategoryApplied = suggested != "其他" && updated.isNotBlank()
@@ -1608,7 +1654,7 @@ private fun AddTransactionDialog(
                 )
                 OutlinedTextField(
                     value = amount,
-                    onValueChange = { amount = MoneyInputSanitizer.sanitize(it) },
+                    onValueChange = { amount = MoneyInputSanitizer.sanitize(it, maxDecimals = currencyScale) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("金额（必填）") },
                     prefix = { Text(currencyDisplayPrefix(currencyCode)) },
@@ -1620,7 +1666,13 @@ private fun AddTransactionDialog(
                     ),
                     supportingText = {
                         if (amountError) {
-                            Text(if (amountMinor == null) "请输入最多两位小数" else "金额必须大于 0")
+                            Text(
+                                if (amountMinor == null) {
+                                    if (currencyScale == 0) "请输入整数金额" else "请输入最多 $currencyScale 位小数"
+                                } else {
+                                    "金额必须大于 0"
+                                },
+                            )
                         } else if (currencyCode != "CNY") {
                             Text("外币记录会保留原币种，不参与人民币预算与月统计折算")
                         }
@@ -1695,7 +1747,13 @@ private fun AddTransactionDialog(
                         listOf("CNY", "USD", "EUR", "GBP", "JPY").forEach { code ->
                             FilterChip(
                                 selected = currencyCode == code,
-                                onClick = { currencyCode = code },
+                                onClick = {
+                                    currencyCode = code
+                                    amount = MoneyInputSanitizer.sanitize(
+                                        amount,
+                                        maxDecimals = CurrencyCode(code).minorUnitScale(),
+                                    )
+                                },
                                 label = { Text(code) },
                             )
                         }
@@ -1712,13 +1770,18 @@ private fun AddTransactionDialog(
                                 selected = false,
                                 onClick = {
                                     merchant = preset.merchant
-                                    amount = minorUnitsToInput(preset.amountMinor)
+                                    currencyCode = preset.currencyCode
+                                    amount = formatMinorUnitsInput(preset.amountMinor, preset.currencyCode)
                                     category = preset.category
                                     kind = preset.kind
                                     categoryManuallyPicked = true
                                     autoCategoryApplied = false
                                 },
-                                label = { Text("${preset.merchant} · ${formatMoney(preset.amountMinor)}") },
+                                label = {
+                                    Text(
+                                        "${preset.merchant} · ${formatMoney(preset.amountMinor, currencyCode = preset.currencyCode)}",
+                                    )
+                                },
                             )
                         }
                     }
@@ -1826,10 +1889,15 @@ private fun LinkedRefundDialog(
     onDismiss: () -> Unit,
     onSave: (refundMinor: Long, bookedOn: LocalDate, note: String) -> Unit,
 ) {
-    var refundAmount by remember(original.id) { mutableStateOf(minorUnitsToInput(original.amountMinor)) }
+    val refundScale = remember(original.currencyCode) {
+        CurrencyCode(original.currencyCode).minorUnitScale()
+    }
+    var refundAmount by remember(original.id) {
+        mutableStateOf(formatMinorUnitsInput(original.amountMinor, original.currencyCode))
+    }
     var bookedOnInput by remember(original.id) { mutableStateOf(asOf.toString()) }
     var note by remember(original.id) { mutableStateOf("退款：${original.merchant}") }
-    val refundMinor = parseMoneyToMinor(refundAmount)
+    val refundMinor = parseMoneyToMinor(refundAmount, original.currencyCode)
     val amountError = refundAmount.isNotEmpty() &&
         (refundMinor == null || refundMinor !in 1..original.amountMinor)
     val bookedOn = runCatching { LocalDate.parse(bookedOnInput) }.getOrNull()
@@ -1908,6 +1976,7 @@ private data class QuickEntryPreset(
     val category: String,
     val amountMinor: Long,
     val kind: TransactionKind,
+    val currencyCode: String = "CNY",
 )
 
 @Composable
@@ -1917,7 +1986,7 @@ private fun MonthlyBudgetDialog(
     onSave: (Long?) -> Unit,
 ) {
     var amount by remember(initialBudgetMinor) {
-        mutableStateOf(initialBudgetMinor?.let(::minorUnitsToInput).orEmpty())
+        mutableStateOf(initialBudgetMinor?.let { formatMinorUnitsInput(it, "CNY") }.orEmpty())
     }
     val amountMinor = parseMoneyToMinor(amount)
     val amountError = amount.isNotEmpty() &&
@@ -2144,14 +2213,18 @@ private fun EditAssetDialog(
         estimatedMinor: Long?,
     ) -> Unit,
 ) {
+    val assetCurrencyCode = asset.purchasePrice.currency.value
+    val assetScale = remember(assetCurrencyCode) { asset.purchasePrice.currency.minorUnitScale() }
     var name by remember(asset.id) { mutableStateOf(asset.name) }
     var category by remember(asset.id) { mutableStateOf(categoryLabelForId(asset.categoryId.value)) }
     var status by remember(asset.id) { mutableStateOf(asset.status) }
     var warrantyInput by remember(asset.id) { mutableStateOf(asset.warrantyEndsOn?.toString().orEmpty()) }
     var estimatedInput by remember(asset.id) {
-        mutableStateOf(asset.currentEstimatedValue?.minorUnits?.let(::minorUnitsToInput).orEmpty())
+        mutableStateOf(
+            asset.currentEstimatedValue?.minorUnits?.let { formatMinorUnitsInput(it, assetCurrencyCode) }.orEmpty(),
+        )
     }
-    val estimatedMinor = if (estimatedInput.isBlank()) null else parseMoneyToMinor(estimatedInput)
+    val estimatedMinor = if (estimatedInput.isBlank()) null else parseMoneyToMinor(estimatedInput, assetCurrencyCode)
     val estimatedError = estimatedInput.isNotEmpty() && (estimatedMinor == null || estimatedMinor < 0)
     val warrantyEndsOn = if (warrantyInput.isBlank()) null else runCatching { LocalDate.parse(warrantyInput) }.getOrNull()
     val warrantyError = warrantyInput.isNotEmpty() && (warrantyEndsOn == null || warrantyEndsOn < asset.purchasedOn)
@@ -2216,10 +2289,10 @@ private fun EditAssetDialog(
                 )
                 OutlinedTextField(
                     value = estimatedInput,
-                    onValueChange = { estimatedInput = MoneyInputSanitizer.sanitize(it) },
+                    onValueChange = { estimatedInput = MoneyInputSanitizer.sanitize(it, maxDecimals = assetScale) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("当前手工估值（可选）") },
-                    prefix = { Text(currencyDisplayPrefix(asset.purchasePrice.currency.value)) },
+                    prefix = { Text(currencyDisplayPrefix(assetCurrencyCode)) },
                     singleLine = true,
                     isError = estimatedError,
                 )
@@ -2242,10 +2315,12 @@ private fun AddMaintenanceCostDialog(
     onDismiss: () -> Unit,
     onSave: (amountMinor: Long, occurredOn: LocalDate, description: String) -> Unit,
 ) {
+    val assetCurrencyCode = asset.purchasePrice.currency.value
+    val assetScale = remember(assetCurrencyCode) { asset.purchasePrice.currency.minorUnitScale() }
     var amountInput by remember(asset.id) { mutableStateOf("") }
     var dateInput by remember(asset.id) { mutableStateOf(asOf.toString()) }
     var description by remember(asset.id) { mutableStateOf("") }
-    val amountMinor = parseMoneyToMinor(amountInput)
+    val amountMinor = parseMoneyToMinor(amountInput, assetCurrencyCode)
     val amountError = amountInput.isNotEmpty() && (amountMinor == null || amountMinor <= 0)
     val occurredOn = runCatching { LocalDate.parse(dateInput) }.getOrNull()
     val dateError = dateInput.isNotEmpty() && (occurredOn == null || occurredOn > asOf)
@@ -2268,10 +2343,10 @@ private fun AddMaintenanceCostDialog(
                 )
                 OutlinedTextField(
                     value = amountInput,
-                    onValueChange = { amountInput = MoneyInputSanitizer.sanitize(it) },
+                    onValueChange = { amountInput = MoneyInputSanitizer.sanitize(it, maxDecimals = assetScale) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("花费金额（必填）") },
-                    prefix = { Text(currencyDisplayPrefix(asset.purchasePrice.currency.value)) },
+                    prefix = { Text(currencyDisplayPrefix(assetCurrencyCode)) },
                     singleLine = true,
                     isError = amountError,
                     keyboardOptions = KeyboardOptions(
@@ -2313,12 +2388,13 @@ private fun AddManualQuoteDialog(
     onDismiss: () -> Unit,
     onAdd: (specification: String, condition: ItemCondition, priceMinor: Long, shippingMinor: Long) -> Unit,
 ) {
+    val quoteScale = remember(currency) { currency.minorUnitScale() }
     var specification by remember(assetName) { mutableStateOf(assetName) }
     var condition by remember { mutableStateOf(ItemCondition.GOOD) }
     var priceAmount by remember { mutableStateOf("") }
     var shippingAmount by remember { mutableStateOf("") }
-    val priceMinor = parseMoneyToMinor(priceAmount)
-    val shippingMinor = if (shippingAmount.isBlank()) 0L else parseMoneyToMinor(shippingAmount)
+    val priceMinor = parseMoneyToMinor(priceAmount, currency.value)
+    val shippingMinor = if (shippingAmount.isBlank()) 0L else parseMoneyToMinor(shippingAmount, currency.value)
     val priceError = priceAmount.isNotEmpty() && (priceMinor == null || priceMinor <= 0)
     val shippingError = shippingAmount.isNotEmpty() && (shippingMinor == null || shippingMinor < 0)
     val valid = specification.isNotBlank() &&
@@ -2373,7 +2449,7 @@ private fun AddManualQuoteDialog(
                 }
                 OutlinedTextField(
                     value = priceAmount,
-                    onValueChange = { priceAmount = MoneyInputSanitizer.sanitize(it) },
+                    onValueChange = { priceAmount = MoneyInputSanitizer.sanitize(it, maxDecimals = quoteScale) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("标价（${currency.value}，必填）") },
                     prefix = { Text(currencyDisplayPrefix(currency.value)) },
@@ -2385,13 +2461,13 @@ private fun AddManualQuoteDialog(
                     ),
                     supportingText = {
                         if (priceError) {
-                            Text(if (priceMinor == null) "请输入最多两位小数" else "标价必须大于 0")
+                            Text(if (priceMinor == null) "请输入有效金额" else "标价必须大于 0")
                         }
                     },
                 )
                 OutlinedTextField(
                     value = shippingAmount,
-                    onValueChange = { shippingAmount = MoneyInputSanitizer.sanitize(it) },
+                    onValueChange = { shippingAmount = MoneyInputSanitizer.sanitize(it, maxDecimals = quoteScale) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("预计运费（${currency.value}，可选）") },
                     prefix = { Text(currencyDisplayPrefix(currency.value)) },
@@ -2434,9 +2510,6 @@ private fun categoryLabelForId(id: String): String = HengjiCategories.labelForId
 
 private fun generateLocalId(prefix: String, revision: Long): String =
     "$prefix-${Clock.System.now().toEpochMilliseconds()}-${revision + 1}"
-
-private fun minorUnitsToInput(minorUnits: Long): String =
-    "${minorUnits / 100}.${(minorUnits % 100).toString().padStart(2, '0')}"
 
 private fun formatSecondsTenths(elapsedMillis: Long): String {
     val tenths = ((elapsedMillis + 50L) / 100L).coerceAtLeast(1L)

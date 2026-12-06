@@ -87,6 +87,65 @@ class InsightEngineTest {
         assertTrue(insights.any { it.type == InsightType.PRICE_TARGET_REACHED })
     }
 
+    @Test
+    fun `engine emits secondary high-frequency merchant and distinct multi-tier subscriptions`() {
+        val cny = CurrencyCode.CNY
+        val current = DateRange(LocalDate(2026, 4, 1), LocalDate(2026, 5, 1))
+        val previous = DateRange(LocalDate(2026, 3, 1), LocalDate(2026, 4, 1))
+        val cloudMonthly = (1..3).map { m ->
+            Transaction(
+                id = TransactionId("cloud-m-$m"),
+                kind = TransactionKind.EXPENSE,
+                amount = Money(1_800, cny),
+                bookedOn = LocalDate(2026, m, 1),
+                categoryId = CategoryId("digital"),
+                merchant = Merchant("CloudCo", "cloudco"),
+            )
+        }
+        val cloudWeekly = (0..3).map { w ->
+            Transaction(
+                id = TransactionId("cloud-w-$w"),
+                kind = TransactionKind.EXPENSE,
+                amount = Money(500, cny),
+                bookedOn = LocalDate(2026, 4, 1 + w * 7),
+                categoryId = CategoryId("digital"),
+                merchant = Merchant("CloudCo", "cloudco"),
+            )
+        }
+        val coffeeTxs = (1..8).map { d ->
+            Transaction(
+                id = TransactionId("coffee-$d"),
+                kind = TransactionKind.EXPENSE,
+                amount = Money(1_000, cny),
+                bookedOn = LocalDate(2026, 4, d),
+                categoryId = CategoryId("dining"),
+                merchant = Merchant("Roast", "roast"),
+            )
+        }
+        val topOneOff = Transaction(
+            id = TransactionId("laptop"),
+            kind = TransactionKind.EXPENSE,
+            amount = Money(100_000, cny),
+            bookedOn = LocalDate(2026, 4, 15),
+            categoryId = CategoryId("digital"),
+            merchant = Merchant("LaptopStore", "laptopstore"),
+        )
+        val insights = InsightEngine().generate(
+            InsightSnapshot(
+                asOf = LocalDate(2026, 4, 30),
+                currency = cny,
+                currentPeriod = current,
+                previousPeriod = previous,
+                transactions = cloudMonthly + cloudWeekly + coffeeTxs + topOneOff,
+            ),
+        )
+
+        val subs = insights.filter { it.type == InsightType.POSSIBLE_SUBSCRIPTION }
+        assertEquals(2, subs.size)
+        val merchants = insights.filter { it.type == InsightType.MERCHANT_CONCENTRATION }
+        assertTrue(merchants.any { it.action.targetId == "roast" })
+    }
+
     private fun snapshot(cny: CurrencyCode): InsightSnapshot {
         val current = DateRange(LocalDate(2026, 2, 1), LocalDate(2026, 3, 1))
         val previous = DateRange(LocalDate(2026, 1, 1), LocalDate(2026, 2, 1))

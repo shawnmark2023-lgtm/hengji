@@ -41,5 +41,8 @@ class QuickEntryTextParserTest {
         assertEquals(TransactionKind.REFUND, refund?.kind)
         assertEquals(19_900L, refund?.amountMinor)
         assertEquals("服饰", refund?.categoryLabel)
+
+        val jpyDraft = QuickEntryTextParser.parse("东京地铁 320 #交通", today, currencyCode = "JPY")
+        assertEquals(320L, jpyDraft?.amountMinor)
     }
 }

@@ -47,6 +47,33 @@ class DatabaseKeyMaterial(bytes: ByteArray) {
     }
 }
 
+internal fun fitsUtf8ByteLimit(text: CharSequence, maxBytes: Int): Boolean {
+    if (text.length > maxBytes) return false
+    // Every UTF-16 code unit encodes to at most 3 UTF-8 bytes (surrogate pairs take 4 bytes for 2 units = 2/unit).
+    if (text.length <= maxBytes / 3) return true
+    return utf8ByteLength(text) <= maxBytes
+}
+
+internal fun utf8ByteLength(text: CharSequence): Int {
+    var bytes = 0
+    var index = 0
+    val length = text.length
+    while (index < length) {
+        val code = text[index].code
+        bytes += when {
+            code < 0x80 -> 1
+            code < 0x800 -> 2
+            code in 0xD800..0xDBFF && index + 1 < length && text[index + 1].code in 0xDC00..0xDFFF -> {
+                index += 1
+                4
+            }
+            else -> 3
+        }
+        index += 1
+    }
+    return bytes
+}
+
 internal fun requireValidDatabaseKeyAlias(alias: String) {
     require(DATABASE_KEY_ALIAS.matches(alias)) {
         "Database key alias must be 1-64 lowercase ASCII letters, digits, dots, underscores, or hyphens"
@@ -63,6 +90,21 @@ data class CipherPayload(
     init {
         require(algorithmId.isNotBlank())
         require(nonce.isNotEmpty() && ciphertext.isNotEmpty())
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CipherPayload) return false
+        return algorithmId == other.algorithmId &&
+            nonce.contentEquals(other.nonce) &&
+            ciphertext.contentEquals(other.ciphertext)
+    }
+
+    override fun hashCode(): Int {
+        var result = algorithmId.hashCode()
+        result = 31 * result + nonce.contentHashCode()
+        result = 31 * result + ciphertext.contentHashCode()
+        return result
     }
 }
 
@@ -149,6 +191,13 @@ private data class ProtectedLedgerEnvelope(
     val nonceBase64: String,
     val ciphertextBase64: String,
     val keyAlias: String? = null,
+    val payloadSchemaVersion: Int? = null,
+)
+
+internal data class DecodedProtectedLedgerEnvelope(
+    val payload: CipherPayload,
+    val activeKeyAlias: String,
+    val payloadSchemaVersion: Int?,
 )
 
 object ProtectedLedgerEnvelopeCodec {
@@ -158,13 +207,20 @@ object ProtectedLedgerEnvelopeCodec {
         ignoreUnknownKeys = false
     }
 
-    fun encode(payload: CipherPayload, keyAlias: String? = null): String {
+    fun encode(
+        payload: CipherPayload,
+        keyAlias: String? = null,
+        payloadSchemaVersion: Int? = null,
+    ): String {
         require(payload.algorithmId == Aes256GcmPayloadCipher.ALGORITHM_ID) {
             "Unsupported encrypted payload algorithm"
         }
         require(payload.nonce.size == AES_GCM_NONCE_BYTES) { "AES-GCM nonce must contain 96 bits" }
         require(payload.ciphertext.size >= AES_GCM_TAG_BYTES) { "AES-GCM ciphertext is truncated" }
         keyAlias?.let(::requireValidDatabaseKeyAlias)
+        payloadSchemaVersion?.let {
+            require(it in 1..LEDGER_EXPORT_SCHEMA_VERSION) { "Unsupported ledger payload schema version" }
+        }
         return json.encodeToString(
             ProtectedLedgerEnvelope(
                 formatVersion = if (keyAlias == null) {
@@ -176,16 +232,42 @@ object ProtectedLedgerEnvelopeCodec {
                 nonceBase64 = Base64.encode(payload.nonce),
                 ciphertextBase64 = Base64.encode(payload.ciphertext),
                 keyAlias = keyAlias,
+                payloadSchemaVersion = payloadSchemaVersion,
             ),
         ).also {
-            require(it.encodeToByteArray().size <= MAX_PROTECTED_LEDGER_BYTES) {
+            require(fitsUtf8ByteLimit(it, MAX_PROTECTED_LEDGER_BYTES)) {
                 "Encrypted ledger exceeds the protected payload limit"
             }
         }
     }
 
-    fun decode(envelope: String): CipherPayload {
-        require(envelope.encodeToByteArray().size <= MAX_PROTECTED_LEDGER_BYTES) {
+    fun decode(envelope: String): CipherPayload = decodeEnvelope(envelope).payload
+
+    fun activeKeyAlias(envelope: String, legacyFallbackAlias: String): String {
+        requireValidDatabaseKeyAlias(legacyFallbackAlias)
+        val decoded = decodeEnvelopeHeader(envelope)
+        return decoded.keyAlias ?: legacyFallbackAlias
+    }
+
+    internal fun decodeWithMetadata(envelope: String, legacyFallbackAlias: String): DecodedProtectedLedgerEnvelope {
+        requireValidDatabaseKeyAlias(legacyFallbackAlias)
+        val decoded = decodeEnvelopeHeader(envelope)
+        return DecodedProtectedLedgerEnvelope(
+            payload = decoded.toCipherPayload(),
+            activeKeyAlias = decoded.keyAlias ?: legacyFallbackAlias,
+            payloadSchemaVersion = decoded.payloadSchemaVersion,
+        )
+    }
+
+    private fun decodeEnvelope(envelope: String): CipherPayloadResult {
+        val decoded = decodeEnvelopeHeader(envelope)
+        return CipherPayloadResult(decoded.toCipherPayload())
+    }
+
+    private class CipherPayloadResult(val payload: CipherPayload)
+
+    private fun decodeEnvelopeHeader(envelope: String): ProtectedLedgerEnvelope {
+        require(fitsUtf8ByteLimit(envelope, MAX_PROTECTED_LEDGER_BYTES)) {
             "Encrypted ledger exceeds the protected payload limit"
         }
         val decoded = json.decodeFromString<ProtectedLedgerEnvelope>(envelope)
@@ -200,29 +282,25 @@ object ProtectedLedgerEnvelopeCodec {
                 (decoded.formatVersion == PROTECTED_LEDGER_FORMAT_VERSION && decoded.keyAlias != null),
         ) { "Encrypted ledger key metadata does not match its format version" }
         decoded.keyAlias?.let(::requireValidDatabaseKeyAlias)
-        require(decoded.algorithmId == Aes256GcmPayloadCipher.ALGORITHM_ID) {
-            "Unsupported encrypted payload algorithm"
+        decoded.payloadSchemaVersion?.let {
+            require(it in 1..LEDGER_EXPORT_SCHEMA_VERSION) { "Unsupported ledger payload schema version" }
         }
-        require(decoded.nonceBase64.length <= 32) { "Encrypted ledger nonce is malformed" }
-        require(decoded.ciphertextBase64.length <= MAX_PROTECTED_LEDGER_BYTES) {
-            "Encrypted ledger ciphertext exceeds the protected payload limit"
-        }
-        val nonce = Base64.decode(decoded.nonceBase64)
-        val ciphertext = Base64.decode(decoded.ciphertextBase64)
-        require(nonce.size == AES_GCM_NONCE_BYTES) { "AES-GCM nonce must contain 96 bits" }
-        require(ciphertext.size >= AES_GCM_TAG_BYTES) { "AES-GCM ciphertext is truncated" }
-        return CipherPayload(decoded.algorithmId, nonce, ciphertext)
+        return decoded
     }
 
-    fun activeKeyAlias(envelope: String, legacyFallbackAlias: String): String {
-        requireValidDatabaseKeyAlias(legacyFallbackAlias)
-        require(envelope.encodeToByteArray().size <= MAX_PROTECTED_LEDGER_BYTES)
-        val decoded = json.decodeFromString<ProtectedLedgerEnvelope>(envelope)
-        require(
-            decoded.formatVersion == LEGACY_PROTECTED_LEDGER_FORMAT_VERSION ||
-                decoded.formatVersion == PROTECTED_LEDGER_FORMAT_VERSION,
-        ) { "Unsupported encrypted ledger format version" }
-        return decoded.keyAlias?.also(::requireValidDatabaseKeyAlias) ?: legacyFallbackAlias
+    private fun ProtectedLedgerEnvelope.toCipherPayload(): CipherPayload {
+        require(algorithmId == Aes256GcmPayloadCipher.ALGORITHM_ID) {
+            "Unsupported encrypted payload algorithm"
+        }
+        require(nonceBase64.length <= 32) { "Encrypted ledger nonce is malformed" }
+        require(ciphertextBase64.length <= MAX_PROTECTED_LEDGER_BYTES) {
+            "Encrypted ledger ciphertext exceeds the protected payload limit"
+        }
+        val nonce = Base64.decode(nonceBase64)
+        val ciphertext = Base64.decode(ciphertextBase64)
+        require(nonce.size == AES_GCM_NONCE_BYTES) { "AES-GCM nonce must contain 96 bits" }
+        require(ciphertext.size >= AES_GCM_TAG_BYTES) { "AES-GCM ciphertext is truncated" }
+        return CipherPayload(algorithmId, nonce, ciphertext)
     }
 }
 
@@ -242,11 +320,11 @@ class ProtectedLedgerPayloadCodec(
     }
 
     suspend fun export(snapshot: LedgerSnapshot): CipherPayload = withKey { key ->
-        val plaintext = LedgerJsonCodec.export(snapshot).encodeToByteArray()
+        val plaintext = LedgerJsonCodec.exportCompact(snapshot).encodeToByteArray()
         try {
             cipher.encrypt(
                 plaintext = plaintext,
-                associatedData = associatedData(),
+                associatedData = associatedData(LEDGER_EXPORT_SCHEMA_VERSION),
                 key = key,
             ).also { payload ->
                 require(payload.algorithmId == cipher.algorithmId) { "Cipher returned an unexpected algorithm id" }
@@ -256,10 +334,13 @@ class ProtectedLedgerPayloadCodec(
         }
     }
 
-    suspend fun restore(payload: CipherPayload): LedgerSnapshot {
+    suspend fun restore(payload: CipherPayload): LedgerSnapshot =
+        restore(payload, schemaVersion = LEDGER_EXPORT_SCHEMA_VERSION)
+
+    private suspend fun restore(payload: CipherPayload, schemaVersion: Int): LedgerSnapshot {
         require(payload.algorithmId == cipher.algorithmId) { "Encrypted payload algorithm does not match configured cipher" }
         return withKey { key ->
-            val plaintext = cipher.decrypt(payload, associatedData(), key)
+            val plaintext = cipher.decrypt(payload, associatedData(schemaVersion), key)
             try {
                 LedgerJsonCodec.restore(plaintext.decodeToString(throwOnInvalidSequence = true))
             } finally {
@@ -269,13 +350,18 @@ class ProtectedLedgerPayloadCodec(
     }
 
     suspend fun exportEnvelope(snapshot: LedgerSnapshot): String =
-        ProtectedLedgerEnvelopeCodec.encode(export(snapshot), keyAlias)
+        ProtectedLedgerEnvelopeCodec.encode(
+            payload = export(snapshot),
+            keyAlias = keyAlias,
+            payloadSchemaVersion = LEDGER_EXPORT_SCHEMA_VERSION,
+        )
 
     suspend fun restoreEnvelope(envelope: String): LedgerSnapshot {
-        require(ProtectedLedgerEnvelopeCodec.activeKeyAlias(envelope, keyAlias) == keyAlias) {
+        val decoded = ProtectedLedgerEnvelopeCodec.decodeWithMetadata(envelope, keyAlias)
+        require(decoded.activeKeyAlias == keyAlias) {
             "Encrypted ledger key alias does not match the configured key"
         }
-        return restore(ProtectedLedgerEnvelopeCodec.decode(envelope))
+        return restore(decoded.payload, schemaVersion = decoded.payloadSchemaVersion ?: LEDGER_EXPORT_SCHEMA_VERSION)
     }
 
     private suspend fun <T> withKey(block: suspend (ByteArray) -> T): T {
@@ -290,9 +376,9 @@ class ProtectedLedgerPayloadCodec(
         }
     }
 
-    private fun associatedData(): ByteArray =
+    private fun associatedData(schemaVersion: Int): ByteArray =
         (
             "hengji|protected-ledger|format=$LEGACY_PROTECTED_LEDGER_FORMAT_VERSION|" +
-                "schema=$LEDGER_EXPORT_SCHEMA_VERSION|key=$keyAlias|algorithm=${cipher.algorithmId}"
+                "schema=$schemaVersion|key=$keyAlias|algorithm=${cipher.algorithmId}"
         ).encodeToByteArray()
 }

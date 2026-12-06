@@ -21,7 +21,7 @@
 - [x] `DOM-004` P0 精确实现总拥有成本、日均成本、净日均成本、单次使用成本。
 - [x] `DOM-005` P0 预算、月度汇总、分类占比、趋势和异常计算。
 - [x] `DAT-001` P0 suspend 仓储接口、内存测试实现与 Room KMP/bundled SQLite 持久化实现。
-- [x] `DAT-002` P0 schema v6、v0→v1→v2→v3→v4→v5→v6 导出恢复、显式 Room 1→2→3→4→5→6 迁移、样例数据、幂等导入、去重和原子撤销批次。
+- [x] `DAT-002` P0 schema v6、v0→v1→v2→v3→v4→v5→v6 导出恢复、显式 Room 1→2→3→4→5→6→7 迁移、样例数据、幂等导入、去重和原子撤销批次。
 - [x] `DAT-003` P0 完整 JSON 导出/恢复与防公式注入 CSV 导出。
 - [x] `DAT-004` P1 Windows/Android 已实现 AES-256-GCM 账本封装、平台密钥保护、可恢复 Room 明文迁移、受保护初始化 journal，以及带认证 active-key alias 的 v2 信封和崩溃安全密钥轮换；轮换提交失败保持旧信封可读。系统级抗回滚、密钥丢失灾难演练和 Apple 验收保留为后续安全/平台门禁。
 
@@ -139,7 +139,7 @@
 | FND-005 | GitHub Actions | Windows/Linux Desktop、Android、macOS iOS 编译作业已配置；尚无远端 run 结果 |
 | FND-006 | Compose UI | token、品牌标记、排版、间距、自适应深浅色主题实跑通过 |
 | DOM-001..005 | core-domain / core-insights | 精确金额、日期、流水、资产、成本、预算、占比、趋势与异常测试通过 |
-| DAT-001..003 | Room KMP / bundled SQLite | 9 表 schema v3、显式 1→2→3 迁移、跨重启持久化、完整备份恢复、幂等批次和回滚测试/实跑通过 |
+| DAT-001..003 | Room KMP / bundled SQLite | 9 表导出 schema v6 / Room v7、显式 1→2→3→4→5→6→7 迁移、跨重启持久化、完整备份恢复、幂等批次和回滚测试/实跑通过 |
 | UX-001..002 | DomainDemoData / Compose | 宽屏侧栏、移动断点、同源总览/预算/占比/洞察编译并实跑 |
 | UX-004..005 | repository / market estimate | 使用打卡写入仓储；成本指标与非实时二手来源实跑 |
 | INS-001..004 | core-domain | 规则证据、阈值、影响、置信度、可执行性、去重排序测试通过 |

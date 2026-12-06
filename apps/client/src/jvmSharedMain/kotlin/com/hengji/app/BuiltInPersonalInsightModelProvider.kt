@@ -12,7 +12,10 @@ import com.hengji.insights.PersonalInsightModelContext
 import com.hengji.insights.PersonalInsightModelProvider
 import java.io.File
 import java.security.MessageDigest
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,19 +28,54 @@ class BuiltInPersonalInsightModelProvider(
     override val privacyReviewed: Boolean = true
 
     private val inferenceLock = Mutex()
+    private val runtimeGuard = Any()
+    @Volatile
+    private var closed = false
+    private var activeGenerations = 0
     private var runtime: Runtime? = null
 
     override suspend fun generate(context: PersonalInsightModelContext): PersonalInsightModelAnswer =
         inferenceLock.withLock {
-            withContext(Dispatchers.Default) {
-                val active = runtime ?: openRuntime(modelDirectoryResolver()).also { runtime = it }
-                active.generate(context)
+            val activeRuntime = synchronized(runtimeGuard) {
+                check(!closed) { "Built-in model provider has been closed" }
+                activeGenerations += 1
+                runtime
+            }
+            try {
+                val resolvedRuntime = if (activeRuntime != null) {
+                    activeRuntime
+                } else {
+                    val path = modelDirectoryResolver()
+                    withContext(Dispatchers.Default) {
+                        coroutineContext.ensureActive()
+                        synchronized(runtimeGuard) {
+                            check(!closed) { "Built-in model provider has been closed" }
+                            runtime ?: openRuntime(path).also { runtime = it }
+                        }
+                    }
+                }
+                withContext(Dispatchers.Default) {
+                    resolvedRuntime.generate(context, coroutineContext) { closed }
+                }
+            } finally {
+                synchronized(runtimeGuard) {
+                    activeGenerations -= 1
+                    if (closed && activeGenerations == 0) {
+                        runtime?.close()
+                        runtime = null
+                    }
+                }
             }
         }
 
     override fun close() {
-        runtime?.close()
-        runtime = null
+        synchronized(runtimeGuard) {
+            closed = true
+            if (activeGenerations == 0) {
+                runtime?.close()
+                runtime = null
+            }
+        }
     }
 
     private fun openRuntime(path: String): Runtime {
@@ -56,22 +94,43 @@ class BuiltInPersonalInsightModelProvider(
     ) : AutoCloseable {
         private val tokenizer = Tokenizer(model)
 
-        fun generate(context: PersonalInsightModelContext): PersonalInsightModelAnswer {
+        fun generate(
+            context: PersonalInsightModelContext,
+            coroutineContext: CoroutineContext,
+            isClosed: () -> Boolean,
+        ): PersonalInsightModelAnswer {
             val firstPassRaw = generateRaw(
                 prompt = BuiltInInsightPrompt.render(context, strictRetry = false),
                 maxNewTokens = MAX_NEW_TOKENS,
+                coroutineContext = coroutineContext,
+                isClosed = isClosed,
             )
-            val firstAttempt = runCatching { BuiltInInsightAnswerParser.parse(firstPassRaw, context) }
+            val firstAttempt = try {
+                Result.success(BuiltInInsightAnswerParser.parse(firstPassRaw, context))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                Result.failure(error)
+            }
             if (firstAttempt.isSuccess) return firstAttempt.getOrThrow()
 
             val retryRaw = generateRaw(
                 prompt = BuiltInInsightPrompt.render(context, strictRetry = true),
                 maxNewTokens = RETRY_MAX_NEW_TOKENS,
+                coroutineContext = coroutineContext,
+                isClosed = isClosed,
             )
             return BuiltInInsightAnswerParser.parse(retryRaw, context)
         }
 
-        private fun generateRaw(prompt: String, maxNewTokens: Int): String {
+        private fun generateRaw(
+            prompt: String,
+            maxNewTokens: Int,
+            coroutineContext: CoroutineContext,
+            isClosed: () -> Boolean,
+        ): String {
+            coroutineContext.ensureActive()
+            if (isClosed()) throw CancellationException("Built-in model provider was closed")
             val inputTokens = tokenizer.encode(prompt).use { it.getSequence(0) }
             val startedAtMillis = System.currentTimeMillis()
             return buildString {
@@ -82,6 +141,8 @@ class BuiltInPersonalInsightModelProvider(
                         Generator(model, parameters).use { generator ->
                             generator.appendTokens(inputTokens)
                             while (!generator.isDone) {
+                                coroutineContext.ensureActive()
+                                if (isClosed()) throw CancellationException("Built-in model provider was closed")
                                 if (System.currentTimeMillis() - startedAtMillis > MAX_GENERATION_MILLIS) {
                                     error("Built-in model generation exceeded timeout")
                                 }

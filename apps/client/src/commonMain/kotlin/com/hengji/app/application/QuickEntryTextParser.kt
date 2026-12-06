@@ -33,6 +33,8 @@ object QuickEntryTextParser {
         input: String,
         asOf: LocalDate,
         history: List<DemoTransaction> = emptyList(),
+        categoryIndex: LocalCategorySuggester.MerchantCategoryIndex? = null,
+        currencyCode: String = "CNY",
     ): QuickEntryDraft? {
         val raw = input.trim()
         if (raw.isEmpty()) return null
@@ -98,7 +100,7 @@ object QuickEntryTextParser {
                 .removePrefix("￥")
                 .removeSuffix("元")
                 .trim()
-            val parsed = parseMoneyToMinor(cleanNumber)
+            val parsed = parseMoneyToMinor(cleanNumber, currencyCode)
             if (parsed != null && parsed > 0L) {
                 amountMinor = parsed
                 working = working.removeRange(hit.range)
@@ -130,7 +132,9 @@ object QuickEntryTextParser {
             }
         }.take(80)
 
-        val category = explicitCategory ?: LocalCategorySuggester.suggest(merchant, history)
+        val category = explicitCategory
+            ?: categoryIndex?.suggest(merchant)
+            ?: LocalCategorySuggester.suggest(merchant, history)
         return QuickEntryDraft(
             merchant = merchant,
             amountMinor = amountMinor,

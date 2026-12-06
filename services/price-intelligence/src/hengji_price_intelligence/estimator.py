@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
-from statistics import fmean, median
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from statistics import fmean
 
 from .contracts import EstimateRequest, MarketQuote, PriceEstimate, Provenance
 
+_MAD_SIGMA_FACTOR = Decimal("3.5") * Decimal("1.4826")
+_IQR_OUTLIER_FACTOR = Decimal("1.5")
+
 
 def estimate_price(request: EstimateRequest) -> PriceEstimate:
+    earliest_allowed = request.as_of - timedelta(days=request.max_quote_age_days)
     eligible = [
         quote
         for quote in request.quotes
         if quote.currency == request.currency
         and quote.match_confidence >= request.minimum_match_confidence
-        and quote.observed_at <= request.as_of
+        and earliest_allowed <= quote.observed_at <= request.as_of
     ]
     filtered = _remove_outliers(eligible)
     rejected_count = len(request.quotes) - len(filtered)
@@ -36,9 +41,9 @@ def estimate_price(request: EstimateRequest) -> PriceEstimate:
         currency=request.currency,
         sample_count=len(filtered),
         rejected_count=rejected_count,
-        median_minor=_quantile(prices, 0.5) if can_show_point else None,
-        lower_quartile_minor=_quantile(prices, 0.25) if prices else None,
-        upper_quartile_minor=_quantile(prices, 0.75) if prices else None,
+        median_minor=_quantile(prices, Decimal("0.5")) if can_show_point else None,
+        lower_quartile_minor=_quantile(prices, Decimal("0.25")) if prices else None,
+        upper_quartile_minor=_quantile(prices, Decimal("0.75")) if prices else None,
         confidence=confidence,
         confidence_band=confidence_band,
         live=is_live,
@@ -47,26 +52,40 @@ def estimate_price(request: EstimateRequest) -> PriceEstimate:
     )
 
 
+def _median_decimal(sorted_values: list[int]) -> Decimal:
+    mid = len(sorted_values) // 2
+    if len(sorted_values) % 2 == 1:
+        return Decimal(sorted_values[mid])
+    return (Decimal(sorted_values[mid - 1]) + Decimal(sorted_values[mid])) / Decimal(2)
+
+
 def _remove_outliers(quotes: list[MarketQuote]) -> list[MarketQuote]:
     if len(quotes) < 5:
         return quotes
-    values = [quote.delivered_price_minor for quote in quotes]
-    center = median(values)
-    absolute_deviations = [abs(value - center) for value in values]
-    mad = median(absolute_deviations)
+    sorted_values = sorted(quote.delivered_price_minor for quote in quotes)
+    center = _median_decimal(sorted_values)
+    sorted_deviations = sorted(abs(Decimal(value) - center) for value in sorted_values)
+    mid = len(sorted_deviations) // 2
+    mad = (
+        sorted_deviations[mid]
+        if len(sorted_deviations) % 2 == 1
+        else (sorted_deviations[mid - 1] + sorted_deviations[mid]) / Decimal(2)
+    )
     if mad == 0:
-        sorted_values = sorted(values)
-        q1 = _quantile(sorted_values, 0.25)
-        q3 = _quantile(sorted_values, 0.75)
+        q1 = Decimal(_quantile(sorted_values, Decimal("0.25")))
+        q3 = Decimal(_quantile(sorted_values, Decimal("0.75")))
         iqr = q3 - q1
         if iqr > 0:
-            lower = q1 - 1.5 * iqr
-            upper = q3 + 1.5 * iqr
-            return [quote for quote in quotes if lower <= quote.delivered_price_minor <= upper]
-        band = max(1, round(abs(center) * 0.2)) if center != 0 else 0
-        return [quote for quote in quotes if abs(quote.delivered_price_minor - center) <= band]
-    threshold = 3.5 * 1.4826 * mad
-    return [quote for quote in quotes if abs(quote.delivered_price_minor - center) <= threshold]
+            lower = q1 - _IQR_OUTLIER_FACTOR * iqr
+            upper = q3 + _IQR_OUTLIER_FACTOR * iqr
+            return [quote for quote in quotes if lower <= Decimal(quote.delivered_price_minor) <= upper]
+        if center != 0:
+            band = max(Decimal(1), (abs(center) * Decimal("0.2")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        else:
+            band = Decimal(0)
+        return [quote for quote in quotes if abs(Decimal(quote.delivered_price_minor) - center) <= band]
+    threshold = _MAD_SIGMA_FACTOR * mad
+    return [quote for quote in quotes if abs(Decimal(quote.delivered_price_minor) - center) <= threshold]
 
 
 def _confidence(quotes: list[MarketQuote], as_of: datetime, half_life_days: int) -> float:
@@ -83,16 +102,18 @@ def _confidence(quotes: list[MarketQuote], as_of: datetime, half_life_days: int)
     return max(0.0, min(1.0, 0.4 * match_score + 0.3 * freshness_score + 0.2 * sample_score + 0.1 * provider_score))
 
 
-def _quantile(sorted_values: list[int], probability: float) -> int:
+def _quantile(sorted_values: list[int], probability: Decimal) -> int:
     if not sorted_values:
         raise ValueError("cannot calculate a quantile of an empty list")
     if len(sorted_values) == 1:
         return sorted_values[0]
-    position = (len(sorted_values) - 1) * probability
-    lower_index = math.floor(position)
-    upper_index = math.ceil(position)
+    position = Decimal(len(sorted_values) - 1) * probability
+    lower_index = int(position.to_integral_value(rounding="ROUND_FLOOR"))
+    upper_index = int(position.to_integral_value(rounding="ROUND_CEILING"))
     if lower_index == upper_index:
         return sorted_values[lower_index]
-    lower = sorted_values[lower_index]
-    upper = sorted_values[upper_index]
-    return round(lower + (upper - lower) * (position - lower_index))
+    lower = Decimal(sorted_values[lower_index])
+    upper = Decimal(sorted_values[upper_index])
+    fraction = position - Decimal(lower_index)
+    interpolated = lower + (upper - lower) * fraction
+    return int(interpolated.quantize(Decimal("1"), rounding=ROUND_HALF_UP))

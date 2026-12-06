@@ -371,12 +371,20 @@ export class HarmonyTransactionImporter {
     '报销',
   ]);
 
-  static inspectCsv(content: string, displayName: string, isSandbox: boolean = false): {
+  static inspectCsv(
+    content: string,
+    displayName: string,
+    isSandbox: boolean = false,
+    limits: ImportLimits = DEFAULT_IMPORT_LIMITS
+  ): {
     summary: ImportDocumentSummary;
     rows: Record<string, string>[];
   } {
+    if (content.length > limits.maxBytes || HarmonyTransactionImporter.utf8ByteLength(content) > limits.maxBytes) {
+      throw new Error('CSV 文件超出安全大小限制');
+    }
     const normalized = ChineseBillCsvNormalizer.normalize(content);
-    const records = HarmonyTransactionImporter.parseCsvRecords(normalized, DEFAULT_IMPORT_LIMITS);
+    const records = HarmonyTransactionImporter.parseCsvRecords(normalized, limits);
     if (records.length === 0) {
       throw new Error('CSV 文件为空');
     }
@@ -938,8 +946,31 @@ export class HarmonyTransactionImporter {
     };
   }
 
+  private static utf8ByteLength(value: string): number {
+    let bytes = 0;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code < 0x80) {
+        bytes += 1;
+      } else if (code < 0x800) {
+        bytes += 2;
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+        const low = value.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          i += 1;
+          bytes += 4;
+          continue;
+        }
+        bytes += 3;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
   private static parseCsvRecords(content: string, limits: ImportLimits): string[][] {
-    if (content.length > limits.maxBytes) {
+    if (content.length > limits.maxBytes || HarmonyTransactionImporter.utf8ByteLength(content) > limits.maxBytes) {
       throw new Error('CSV 文件超出安全大小限制');
     }
     const records: string[][] = [];

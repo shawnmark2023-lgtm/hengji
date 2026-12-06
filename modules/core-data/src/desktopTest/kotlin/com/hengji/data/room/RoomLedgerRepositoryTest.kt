@@ -656,6 +656,56 @@ class RoomLedgerRepositoryTest {
         }
     }
 
+    @Test
+    fun migrationSixToSevenCreatesTransactionIndexesAndEnforcesNewInvariants() = runTest {
+        withDatabaseFile { migrationPath ->
+            val driver = BundledSQLiteDriver()
+            driver.open(migrationPath).use { connection ->
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `transactions` (" +
+                        "`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `amountMinor` INTEGER NOT NULL, " +
+                        "`currency` TEXT NOT NULL, `bookedOn` TEXT NOT NULL, `categoryId` TEXT NOT NULL, " +
+                        "`merchantDisplayName` TEXT, `merchantNormalizedName` TEXT, `source` TEXT NOT NULL, " +
+                        "`note` TEXT, `assetId` TEXT, `originalTransactionId` TEXT, " +
+                        "`importFingerprint` TEXT, `deletedAtEpochMillis` INTEGER, PRIMARY KEY(`id`))",
+                )
+                MIGRATION_6_7.migrate(connection)
+                val migratedIndexes = buildList {
+                    connection.prepare(
+                        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'transactions'",
+                    ).use { stmt ->
+                        while (stmt.step()) {
+                            add(stmt.getText(0))
+                        }
+                    }
+                }
+                assertTrue("index_transactions_originalTransactionId_deletedAtEpochMillis" in migratedIndexes)
+                assertTrue("index_transactions_bookedOn_id" in migratedIndexes)
+            }
+        }
+        withDatabaseFile { path ->
+            val repository = open(path)
+            val seed = DemoLedger.snapshot()
+            repository.replaceWith(seed)
+
+            val danglingRefund = importedTransaction("room-dangling", "hj1_room_dangling", 100).copy(
+                kind = TransactionKind.REFUND,
+                originalTransactionId = TransactionId("missing-original"),
+            )
+            assertFailsWith<IllegalArgumentException> {
+                repository.upsertTransaction(danglingRefund)
+            }
+            val badMaintenance = seed.maintenanceCosts.first().copy(
+                id = com.hengji.domain.MaintenanceCostId("room-m-usd"),
+                amount = Money(500, CurrencyCode.USD),
+            )
+            assertFailsWith<IllegalArgumentException> {
+                repository.addMaintenanceCost(badMaintenance)
+            }
+            repository.close()
+        }
+    }
+
     private fun open(path: String) = createDesktopLedgerRepository(
         path,
         RoomStoragePolicy.ALLOW_UNENCRYPTED_DEVELOPMENT,

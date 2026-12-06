@@ -59,6 +59,7 @@ import com.hengji.app.application.MoneyInputSanitizer
 import com.hengji.app.application.SaleTargetStatus
 import com.hengji.app.model.DemoAsset
 import com.hengji.app.model.currencyDisplayPrefix
+import com.hengji.app.model.formatMinorUnitsInput
 import com.hengji.app.model.formatMoney
 import com.hengji.app.model.parseMoneyToMinor
 import com.hengji.app.theme.HengjiSpacing
@@ -72,6 +73,7 @@ import com.hengji.app.ui.components.ScreenHeader
 import com.hengji.app.ui.components.SectionCard
 import com.hengji.app.ui.components.StatusPill
 import com.hengji.domain.AssetStatus
+import com.hengji.domain.CurrencyCode
 import com.hengji.domain.ExactMath
 import com.hengji.domain.MoneyRounding
 
@@ -684,10 +686,19 @@ private fun SaleTargetDialog(
     onDismiss: () -> Unit,
     onSave: (Long?) -> Unit,
 ) {
-    var amount by remember(asset.id) {
-        mutableStateOf(asset.saleTarget.targetPriceMinor?.let(::minorUnitsToInput).orEmpty())
+    val scale = remember(asset.currencyCode) {
+        if (asset.currencyCode.length == 3 && asset.currencyCode.all { it in 'A'..'Z' }) {
+            CurrencyCode(asset.currencyCode).minorUnitScale()
+        } else {
+            2
+        }
     }
-    val targetMinor = parseMoneyToMinor(amount)
+    var amount by remember(asset.id, asset.currencyCode) {
+        mutableStateOf(
+            asset.saleTarget.targetPriceMinor?.let { formatMinorUnitsInput(it, asset.currencyCode) }.orEmpty(),
+        )
+    }
+    val targetMinor = parseMoneyToMinor(amount, asset.currencyCode)
     val invalid = amount.isNotEmpty() && (targetMinor == null || targetMinor <= 0)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -702,7 +713,7 @@ private fun SaleTargetDialog(
                 )
                 OutlinedTextField(
                     value = amount,
-                    onValueChange = { amount = MoneyInputSanitizer.sanitize(it) },
+                    onValueChange = { amount = MoneyInputSanitizer.sanitize(it, maxDecimals = scale) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("出售目标价") },
                     prefix = { Text(currencyDisplayPrefix(asset.currencyCode)) },
@@ -715,7 +726,8 @@ private fun SaleTargetDialog(
                     supportingText = {
                         Text(
                             when {
-                                invalid && targetMinor == null -> "请输入最多两位小数"
+                                invalid && targetMinor == null ->
+                                    if (scale == 0) "请输入整数金额" else "请输入最多 $scale 位小数"
                                 invalid -> "目标价必须大于 0"
                                 else -> "示例报价不会触发“已达到”状态"
                             },
@@ -771,9 +783,6 @@ private fun staleQuoteSuffix(count: Int): String =
 
 private fun DemoAsset.formatMoney(minorUnits: Long): String =
     formatMoney(minorUnits = minorUnits, currencyCode = currencyCode)
-
-private fun minorUnitsToInput(minorUnits: Long): String =
-    "${minorUnits / 100}.${(minorUnits % 100).toString().padStart(2, '0')}"
 
 @Composable
 private fun DetailMetric(label: String, value: String, supporting: String) {
